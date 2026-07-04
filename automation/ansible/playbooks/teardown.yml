@@ -50,12 +50,19 @@
     remove_ccx: false      # set to true via -e remove_ccx=true to tear down Content Cortex
 
   pre_tasks:
+    # retries/until: oc login occasionally hits a transient "unexpected EOF"
+    # against the homelab API server (network blip between the AWX EE on
+    # Docker Desktop and the cluster) -- retry a few times before failing.
     - name: Log in to OpenShift (if token provided via ocp_token variable)
       ansible.builtin.shell: >
         oc login {{ ocp_api_url }}
         --token={{ ocp_token }}
         --insecure-skip-tls-verify
       when: ocp_token | default('') | length > 0
+      register: ocp_login_1
+      until: ocp_login_1.rc == 0
+      retries: 5
+      delay: 10
       changed_when: false
       no_log: true
       tags: always
@@ -69,6 +76,10 @@
       when:
         - ocp_token | default('') | length == 0
         - lookup('env', 'K8S_AUTH_API_KEY') | length > 0
+      register: ocp_login_2
+      until: ocp_login_2.rc == 0
+      retries: 5
+      delay: 10
       changed_when: false
       no_log: true
       tags: always
