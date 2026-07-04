@@ -27,6 +27,7 @@
 #     - FNCM Configure ArgoCD (site.yml --tags argocd)
 #     - CCx Full Install    (site.yml --tags openldap,postgresql,ccx)
 #     - CCx Teardown        (playbooks/teardown.yml, remove_fncm=false remove_ccx=true)
+#     - CCx AI Services Install (site.yml --tags ccx_ai_services)
 #   Workflow     : FNCM Full Deploy (Install → ArgoCD, with approval node)
 #   Surveys      : Key variables on each template (passwords, namespace, etc.)
 # =============================================================================
@@ -427,6 +428,55 @@
         controller_password: "{{ awx_password }}"
         validate_certs: false
 
+    # --- CCx AI Services Install ---
+    - name: "AWX | Create job template: CCx AI Services Install"
+      awx.awx.job_template:
+        name: "CCx AI Services Install"
+        description: "Configure IBM Content Cortex AI Services (watsonx.ai SaaS) -- requires CCx Full Install to have already run"
+        organization: "{{ awx_org_name }}"
+        project: "{{ awx_project_name }}"
+        playbook: "automation/ansible/site.yml"
+        job_tags: "ccx_ai_services"
+        inventory: "{{ awx_inventory_name }}"
+        execution_environment: "{{ awx_ee_name }}"
+        credentials:
+          - "{{ awx_ocp_cred_name }}"
+        ask_variables_on_launch: true
+        survey_enabled: true
+        survey_spec:
+          name: "CCx AI Services Install Survey"
+          description: ""
+          spec:
+            - question_name: "watsonx.ai API Key"
+              question_description: "IBM Cloud API key for watsonx.ai SaaS authentication"
+              variable: ccx_ai_watsonx_api_key
+              type: password
+              required: true
+              default: ""
+            - question_name: "watsonx.ai Project ID"
+              variable: ccx_ai_watsonx_project_id
+              type: text
+              required: true
+              default: "7eeafb66-8473-478f-8c07-2b5a71c9653a"
+            - question_name: "watsonx.ai Endpoint URL"
+              variable: ccx_ai_watsonx_url
+              type: text
+              required: true
+              default: "https://us-south.ml.cloud.ibm.com"
+            - question_name: "watsonx.ai Model"
+              variable: ccx_ai_watsonx_model
+              type: text
+              required: true
+              default: "openai/gpt-oss-120b"
+        extra_vars:
+          ocp_api_url: "{{ ocp_api_url }}"
+          deploy_ccx_ai_services: true
+        state: present
+        controller_host: "{{ awx_url }}"
+        controller_username: "{{ awx_username }}"
+        controller_password: "{{ awx_password }}"
+        validate_certs: false
+
     # --- FNCM Configure ArgoCD ---
     - name: "AWX | Create job template: FNCM Configure ArgoCD"
       awx.awx.job_template:
@@ -566,6 +616,7 @@
           - "    - FNCM Configure ArgoCD"
           - "    - CCx Full Install"
           - "    - CCx Teardown"
+          - "    - CCx AI Services Install"
           - ""
           - "  Workflow:"
           - "    - FNCM Full Deploy (Install → Approval → ArgoCD)"
