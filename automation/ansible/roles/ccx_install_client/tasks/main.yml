@@ -115,9 +115,11 @@
                 curl -LO https://github.com/mikefarah/yq/releases/download/v4.30.5/yq_linux_amd64.tar.gz
                 tar -xzvf yq_linux_amd64.tar.gz && ln -fs /usr/yq_linux_amd64 /usr/bin/yq
 
-                # deploy_operator.py drives Helm installs of the CCx operators.
-                curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o get_helm.sh
-                chmod u+x get_helm.sh && ./get_helm.sh
+                # deploy_operator.py drives Helm installs of the CCx operators
+                # and requires Helm 4.x+ (get-helm-3 only ever installs v3.x).
+                curl -LO https://get.helm.sh/helm-{{ ccx_helm_version }}-linux-amd64.tar.gz
+                tar -xzf helm-{{ ccx_helm_version }}-linux-amd64.tar.gz
+                ln -fs /usr/linux-amd64/helm /usr/bin/helm
 
                 git clone --branch {{ ccx_repo_branch }} {{ ccx_repo_url }} {{ ccx_container_samples_path }}
                 python3 -m pip install --upgrade pip
@@ -153,7 +155,14 @@
   register: ccx_python_version
   changed_when: false
 
-- name: Show Python version
+- name: Verify Helm version in ccx-install pod (must be 4.x+)
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install -- helm version --short
+  register: ccx_helm_version_check
+  changed_when: false
+
+- name: Show Python/Helm versions
   ansible.builtin.debug:
     msg:
       - "{{ ccx_python_version.stdout }}"
+      - "{{ ccx_helm_version_check.stdout }}"

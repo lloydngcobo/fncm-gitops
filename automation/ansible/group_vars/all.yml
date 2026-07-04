@@ -131,6 +131,13 @@ ccx_repo_branch:             "26.0.0"
 # install pod above) only ships Python 3.9. Use a newer UBI9 point release so
 # the python3.12 AppStream module is available; bump this if dnf can't find it.
 ccx_ubi_image: "ubi9/ubi:9.4"
+
+# deploy_operator.py requires Helm 4.x+ (installing via helm/helm's
+# get-helm-3 install script only ever gives you the latest v3.x release, so
+# that gets rejected). Pin an explicit v4 release, downloaded directly from
+# get.helm.sh (GitHub Releases only host the .asc/.sha256 signature files,
+# not the tarball itself).
+ccx_helm_version: "v4.2.2"
 ccx_container_samples_path: "/usr/install/ibm-content-cortex-containers"
 ccx_property_file_path:     "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}/properties"
 ccx_generated_files_path:   "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}"

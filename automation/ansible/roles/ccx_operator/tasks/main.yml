@@ -23,11 +23,12 @@
       NAMESPACE = "{{ ccx_namespace }}"
       ENTITLEMENT_KEY = "{{ ibm_entitlement_key }}"
       PRIVATE_REGISTRY = false
-      PRIVATE_REGISTRY_URL = ""
-      PRIVATE_REGISTRY_USERNAME = ""
-      PRIVATE_REGISTRY_PASSWORD = ""
-      PRIVATE_REGISTRY_SSL_ENABLED = false
-      PRIVATE_REGISTRY_SSL_CRT_PATH = ""
+      # PRIVATE_REGISTRY_USERNAME/PASSWORD/SSL_CRT_PATH are deliberately
+      # omitted rather than set to "" -- the validator enforces a min-length-1
+      # check on them whenever the key is present at all, even though they're
+      # unused when PRIVATE_REGISTRY=false. Omitting the key entirely (so it
+      # falls back to the schema's own default/optional handling) is what
+      # actually passes validation.
     mode: "0600"
 
 - name: Copy silent config to ccx-install pod
