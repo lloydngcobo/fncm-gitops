@@ -1,0 +1,85 @@
+---
+# Role: ccx_operator
+# Creates the ccx namespace and deploys the IBM Content Cortex operator
+# via deploy_operator.py (Helm-based). Mirrors fncm_operator.
+
+- name: Create ccx namespace
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      kind: Project
+      apiVersion: project.openshift.io/v1
+      metadata:
+        name: "{{ ccx_namespace }}"
+        labels:
+          app: ccx
+
+- name: Write deploy_operator silent config to temp file
+  ansible.builtin.copy:
+    # deploy_operator.py --silent reads from scripts/silent_config/silent_install_deployoperator.toml
+    dest: "/tmp/silent_install_deployoperator.toml"
+    content: |
+      LICENSE_ACCEPT = true
+      NAMESPACE = "{{ ccx_namespace }}"
+      ENTITLEMENT_KEY = "{{ ibm_entitlement_key }}"
+      PRIVATE_REGISTRY = false
+      PRIVATE_REGISTRY_URL = ""
+      PRIVATE_REGISTRY_USERNAME = ""
+      PRIVATE_REGISTRY_PASSWORD = ""
+      PRIVATE_REGISTRY_SSL_ENABLED = false
+      PRIVATE_REGISTRY_SSL_CRT_PATH = ""
+    mode: "0600"
+
+- name: Copy silent config to ccx-install pod
+  ansible.builtin.shell: >
+    oc cp /tmp/silent_install_deployoperator.toml
+    {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/scripts/silent_config/silent_install_deployoperator.toml
+  changed_when: false
+
+# deploy_operator.py's default "github" chart source needs the OpenShift
+# install pod to reach GitHub Pages directly. AWX (Docker Desktop) has
+# reliable internet and the OpenShift pod's egress doesn't -- same reasoning
+# as the JDBC driver fetch in ccx_deploy -- so fetch the chart here and hand
+# it to deploy_operator.py as a pre-packaged local .tgz instead.
+
+- name: Download IBM Content Cortex operator Helm chart into AWX EE temp directory
+  ansible.builtin.get_url:
+    url: "{{ ccx_content_operator_chart_url }}"
+    dest: "/tmp/{{ ccx_content_operator_chart_file }}"
+    mode: "0644"
+    timeout: 120
+
+- name: Ensure helm-charts directory exists in the ccx-install pod
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    mkdir -p {{ ccx_container_samples_path }}/helm-charts
+  changed_when: false
+
+- name: Copy Helm chart into the ccx-install pod
+  ansible.builtin.shell: >
+    oc cp /tmp/{{ ccx_content_operator_chart_file }}
+    {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/helm-charts/{{ ccx_content_operator_chart_file }}
+  changed_when: false
+
+- name: Run deploy_operator.py in silent mode (pre-packaged Helm chart)
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "cd {{ ccx_container_samples_path }}/scripts &&
+    python3 deploy_operator.py --silent --helm-chart-source packaged"
+  register: ccx_deploy_op_result
+  changed_when: true
+
+- name: Show deploy_operator.py output
+  ansible.builtin.debug:
+    var: ccx_deploy_op_result.stdout_lines
+
+- name: Wait for Content Cortex operator deployment to be ready
+  ansible.builtin.shell: >
+    oc rollout status deployment/ibm-content-operator
+    -n {{ ccx_namespace }}
+    --timeout=300s
+  register: ccx_op_ready
+  retries: 3
+  delay: 30
+  until: ccx_op_ready.rc == 0
+  changed_when: false

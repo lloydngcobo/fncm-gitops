@@ -1,0 +1,278 @@
+---
+# Role: ccx_configure
+# Runs prerequisites.py gather (silent), patches generated JSON property
+# files, runs generate, applies CCx databases to PostgreSQL.
+# Mirrors fncm_configure, adapted for CCx's JSON property files
+# (scripts/helper_scripts/property/*.json) instead of FNCM's TOML files.
+#
+# NOTE: The exact directory/file names that `prerequisites.py gather` writes
+# have not been confirmed against a live run yet (IBM's docs site 403'd our
+# fetch attempts). This role locates files by keyword match on filename
+# (gcd/os1/icn/ldap/storage/credentials) and only overwrites values that are
+# still the "<Required>" placeholder, so it is safe to re-run and safe if a
+# guessed filename pattern doesn't match anything (it just patches nothing
+# for that file, rather than failing) -- verify against real output on the
+# first live run and tighten the patterns in patch_ccx_properties.py.
+
+# ── Step 11a: Gather ──────────────────────────────────────────────────────────
+
+- name: Write silent prerequisites config
+  ansible.builtin.copy:
+    # prerequisites.py --silent reads from scripts/silent_config/silent_install_prerequisites.toml
+    dest: "/tmp/silent_install_prerequisites.toml"
+    content: |
+      NAMESPACE = "{{ ccx_namespace }}"
+      LICENSE = "{{ ccx_license }}"
+      PLATFORM = "OCP"
+      INGRESS = false
+      AUTHENTICATION = 1
+      GENERATE_NETWORK_POLICIES = false
+      FIPS_SUPPORT = false
+      CSS = {{ ccx_deploy_css | lower }}
+      CMIS = {{ ccx_deploy_cmis | lower }}
+      TM = {{ ccx_deploy_tm | lower }}
+      CPE = {{ ccx_deploy_cpe | lower }}
+      GRAPHQL = {{ ccx_deploy_graphql | lower }}
+      BAN = {{ ccx_deploy_ban | lower }}
+      ES = {{ ccx_deploy_es | lower }}
+      IER = {{ ccx_deploy_ier | lower }}
+      ICCSAP = {{ ccx_deploy_iccsap | lower }}
+      CCXMO = false
+      DATABASE_TYPE = 4
+      DATABASE_SSL_ENABLE = false
+      DATABASE_OBJECT_STORE_COUNT = 1
+      SENDMAIL_SUPPORT = false
+      ICC_SUPPORT = false
+      TM_CUSTOM_GROUP_SUPPORT = false
+      CONTENT_INIT = true
+      CONTENT_VERIFY = true
+
+      [LDAP]
+      LDAP_TYPE = 2
+      LDAP_SSL_ENABLE = false
+    mode: "0600"
+
+- name: Copy silent prereqs config to ccx-install pod
+  ansible.builtin.shell: >
+    oc cp /tmp/silent_install_prerequisites.toml
+    {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/scripts/silent_config/silent_install_prerequisites.toml
+  changed_when: false
+
+- name: Run prerequisites.py gather (silent mode)
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "cd {{ ccx_container_samples_path }}/scripts &&
+    python3 prerequisites.py --silent gather"
+  register: ccx_gather_result
+  changed_when: true
+
+- name: Show gather output
+  ansible.builtin.debug:
+    var: ccx_gather_result.stdout_lines
+
+# ── Step 11b: Patch generated JSON property files ─────────────────────────────
+
+- name: Write JSON property patching script
+  ansible.builtin.copy:
+    dest: "/tmp/patch_ccx_properties.py"
+    content: |
+      #!/usr/bin/env python3
+      """Patch generated CCx property JSON files in place.
+
+      Only overwrites values still set to the "<Required>" placeholder, so
+      re-running this script (or running it against files it already patched)
+      is a no-op the second time.
+      """
+      import glob
+      import json
+      import os
+      import sys
+
+      BASE = sys.argv[1] if len(sys.argv) > 1 else "{{ ccx_property_file_path }}"
+
+      # keyword-in-filename -> {JSON key: replacement value}
+      PATCH_RULES = {
+          "gcd": {
+              "DATABASE_SERVERNAME": "{{ postgres_host }}",
+              "DATABASE_PORT": "{{ postgres_port }}",
+              "DATABASE_NAME": "{{ ccxgcd_db_name }}",
+              "DATABASE_USERNAME": "{{ ccxgcd_db_user }}",
+              "DATABASE_PASSWORD": "{{ ccxgcd_db_password }}",
+          },
+          "os1": {
+              "DATABASE_SERVERNAME": "{{ postgres_host }}",
+              "DATABASE_PORT": "{{ postgres_port }}",
+              "DATABASE_NAME": "{{ ccxos1_db_name }}",
+              "DATABASE_USERNAME": "{{ ccxos1_db_user }}",
+              "DATABASE_PASSWORD": "{{ ccxos1_db_password }}",
+          },
+          "icn": {
+              "DATABASE_SERVERNAME": "{{ postgres_host }}",
+              "DATABASE_PORT": "{{ postgres_port }}",
+              "DATABASE_NAME": "{{ ccxicn_db_name }}",
+              "DATABASE_USERNAME": "{{ ccxicn_db_user }}",
+              "DATABASE_PASSWORD": "{{ ccxicn_db_password }}",
+          },
+          "storage": {
+              "SLOW_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+              "MEDIUM_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+              "FAST_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+          },
+          "ldap": {
+              "LDAP_SERVER": "{{ ldap_host }}",
+              "LDAP_PORT": "{{ ldap_port }}",
+              "LDAP_BASE_DN": "{{ ldap_root }}",
+              "LDAP_GROUP_BASE_DN": "ou=Groups,{{ ldap_root }}",
+              "LDAP_BIND_DN": "{{ ldap_bind_dn }}",
+              "LDAP_BIND_DN_PASSWORD": "{{ ldap_admin_password }}",
+              "LDAP_USER_NAME_ATTRIBUTE": "*:cn",
+          },
+          "credentials": {
+              "KEYSTORE_PASSWORD": "{{ keystore_password }}",
+              "LTPA_PASSWORD": "{{ ltpa_password }}",
+              "FNCM_LOGIN_USER": "{{ fncm_admin_user }}",
+              "FNCM_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
+              "ICN_LOGIN_USER": "{{ fncm_admin_user }}",
+              "ICN_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
+              "GCD_ADMIN_USER_NAME": ["{{ fncm_admin_user }}"],
+              "GCD_ADMIN_GROUPS_NAME": ["{{ fncm_admin_group }}"],
+              "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_user }}", "{{ fncm_admin_group }}"],
+          },
+      }
+
+      changed_files = []
+      for path in glob.glob(os.path.join(BASE, "**", "*.json"), recursive=True):
+          fname = os.path.basename(path).lower()
+          rules = {}
+          for keyword, kv in PATCH_RULES.items():
+              if keyword in fname:
+                  rules.update(kv)
+          if not rules:
+              continue
+
+          with open(path) as f:
+              data = json.load(f)
+
+          file_changed = False
+          for key, value in rules.items():
+              entry = data.get(key)
+              if not isinstance(entry, dict) or "value" not in entry:
+                  continue
+              if entry["value"] in ("<Required>", "", None):
+                  entry["value"] = value
+                  file_changed = True
+
+          if file_changed:
+              with open(path, "w") as f:
+                  json.dump(data, f, indent=2)
+              changed_files.append(path)
+
+      print(f"Patched {len(changed_files)} property file(s):")
+      for p in changed_files:
+          print(f"  - {p}")
+    mode: "0755"
+
+- name: Copy patch script to ccx-install pod
+  ansible.builtin.shell: >
+    oc cp /tmp/patch_ccx_properties.py
+    {{ ccx_install_namespace }}/ccx-install:/tmp/patch_ccx_properties.py
+  changed_when: false
+
+- name: Execute property file patching
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    python3 /tmp/patch_ccx_properties.py {{ ccx_property_file_path }}
+  register: ccx_patch_result
+  changed_when: true
+
+- name: Show property patch output
+  ansible.builtin.debug:
+    var: ccx_patch_result.stdout_lines
+
+# ── Step 11c: Generate CR / secrets / SQL ──────────────────────────────────────
+
+- name: Run prerequisites.py generate
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "cd {{ ccx_container_samples_path }}/scripts && python3 prerequisites.py --silent generate"
+  register: ccx_generate_result
+  changed_when: true
+
+- name: Show generate output
+  ansible.builtin.debug:
+    var: ccx_generate_result.stdout_lines
+
+# ── Step 11d: Create CCx databases on the existing PostgreSQL instance ───────
+
+- name: Get PostgreSQL pod name
+  ansible.builtin.shell: >
+    oc get pod -n {{ postgresql_namespace }}
+    -l app=fncm-postgresql
+    -o jsonpath='{.items[0].metadata.name}'
+  register: ccx_pg_pod
+  changed_when: false
+
+- name: Copy generated SQL files from ccx-install pod to local
+  ansible.builtin.shell: >
+    oc cp {{ ccx_install_namespace }}/ccx-install:{{ ccx_generated_files_path }}/database
+    /tmp/ccx-database
+  changed_when: false
+
+- name: Copy SQL files from local to PostgreSQL pod
+  ansible.builtin.shell: >
+    oc cp /tmp/ccx-database
+    {{ postgresql_namespace }}/{{ ccx_pg_pod.stdout }}:/usr/dbscript-ccx
+  changed_when: false
+
+- name: Patch ICN SQL - replace ICNDB with custom tablespace/schema names
+  ansible.builtin.shell: >
+    oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
+    sed -i
+    -e 's/tablespace ICNDB/tablespace {{ ccxicn_tablespace }}/g'
+    -e 's/SCHEMA IF NOT EXISTS ICNDB/SCHEMA IF NOT EXISTS {{ ccxicn_schema }}/g'
+    -e 's/search_path TO ICNDB/search_path TO {{ ccxicn_schema }}/g'
+    /usr/dbscript-ccx/createICN.sql"
+  changed_when: true
+  failed_when: false
+
+- name: Create GCD tablespace directory and apply createGCD.sql (idempotent)
+  ansible.builtin.shell: |
+    oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
+      mkdir -p /pgsqldata/{{ ccxgcd_db_name }} && chown postgres:postgres /pgsqldata/{{ ccxgcd_db_name }}
+      if psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+           -tc \"SELECT 1 FROM pg_database WHERE datname='{{ ccxgcd_db_name }}'\" 2>/dev/null | grep -q 1; then
+        echo 'CCx GCD database already exists - skipping.'
+      else
+        psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+             --file=/usr/dbscript-ccx/createGCD.sql
+        echo 'CCx GCD database created.'
+      fi"
+  changed_when: true
+
+- name: Create OS1 tablespace directories and apply createos.sql (idempotent)
+  ansible.builtin.shell: |
+    oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
+      mkdir -p /pgsqldata/{{ ccxos1_db_name }}/{data,index} && chown -R postgres:postgres /pgsqldata/{{ ccxos1_db_name }}
+      if psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+           -tc \"SELECT 1 FROM pg_database WHERE datname='{{ ccxos1_db_name }}'\" 2>/dev/null | grep -q 1; then
+        echo 'CCx OS1 database already exists - skipping.'
+      else
+        psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+             --file=/usr/dbscript-ccx/createos.sql
+        echo 'CCx OS1 database created.'
+      fi"
+  changed_when: true
+
+- name: Create ICN tablespace directory and apply createICN.sql (idempotent)
+  ansible.builtin.shell: |
+    oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
+      mkdir -p /pgsqldata/{{ ccxicn_schema }} && chown postgres:postgres /pgsqldata/{{ ccxicn_schema }}
+      if psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+           -tc \"SELECT 1 FROM pg_database WHERE datname='{{ ccxicn_db_name }}'\" 2>/dev/null | grep -q 1; then
+        echo 'CCx ICN database already exists - skipping.'
+      else
+        psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
+             --file=/usr/dbscript-ccx/createICN.sql
+        echo 'CCx ICN database created.'
+      fi"
+  changed_when: true

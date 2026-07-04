@@ -113,6 +113,74 @@ sql_exec_timeout:   120
 fncm_cr_timeout:    5400   # 90 minutes for full FNCM deployment
 
 # =============================================================================
+# IBM Content Cortex (CCx) 26.0.0  (steps 9-12)
+# =============================================================================
+# Successor product line to FNCM. Reuses the existing openldap/postgresql
+# instances above (new namespace, new databases) rather than standing up a
+# second LDAP/DB server.
+
+# --- Namespaces ---
+ccx_install_namespace: "ccx-install"
+ccx_namespace:          "ccx"
+
+# --- Repository / paths inside the ccx install pod ---
+ccx_repo_url:                "https://github.com/ibm-ecm/ibm-content-cortex-containers.git"
+ccx_repo_branch:             "26.0.0"
+
+# CCx's DevOps scripts require Python 3.12+. ubi9/ubi:9.3 (used for the FNCM
+# install pod above) only ships Python 3.9. Use a newer UBI9 point release so
+# the python3.12 AppStream module is available; bump this if dnf can't find it.
+ccx_ubi_image: "ubi9/ubi:9.4"
+ccx_container_samples_path: "/usr/install/ibm-content-cortex-containers"
+ccx_property_file_path:     "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}/properties"
+ccx_generated_files_path:   "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}"
+
+# --- License ---
+# Options: CCx.Ess.AU, CCx.Ess.EP, CCx.EE, CCx.AR, CCx.PR, CCx.ER, CP4BA.NonProd, CP4BA.Prod, CP4BA.User
+ccx_license: "CCx.Ess.AU"
+
+# --- Helm chart (downloaded in the AWX EE, oc cp'd into the install pod) ---
+# AWX runs on Docker Desktop (reliable internet); the OpenShift install pod's
+# egress is unreliable for arbitrary hosts. Same reasoning as jdbc_postgres_url
+# above: fetch here, push in via oc cp, rather than having deploy_operator.py
+# pull it from GitHub Pages from inside the cluster.
+ccx_content_operator_chart_url: "https://ibm-ecm.github.io/ibm-content-cortex-containers/charts/ibm-content-operator-26.0.0.tgz"
+ccx_content_operator_chart_file: "ibm-content-operator-26.0.0.tgz"
+
+# --- CCx Databases (created on the existing PostgreSQL instance above) ---
+ccxgcd_db_name:     "ccxgcd"
+ccxgcd_db_user:     "ccxgcd"
+ccxgcd_db_password: "Password"
+
+ccxos1_db_name:     "ccxos1"
+ccxos1_db_user:     "ccxos1"
+ccxos1_db_password: "Password"
+
+ccxicn_db_name:     "ccxicn"
+ccxicn_db_user:     "ccxicn"
+ccxicn_db_password: "Password"
+ccxicn_tablespace:  "ccxicn_tbs"
+ccxicn_schema:      "ccxicn"
+
+# --- Optional Components ---
+ccx_deploy_cpe:     true
+ccx_deploy_graphql: true
+ccx_deploy_ban:     true
+ccx_deploy_css:     false
+ccx_deploy_cmis:    false
+ccx_deploy_tm:      false
+ccx_deploy_es:      false
+ccx_deploy_ier:     false
+ccx_deploy_iccsap:  false
+
+# --- Timeouts (seconds) ---
+ccx_cr_timeout: 5400   # 90 minutes for full CCx deployment
+
+# Set to true (or -e deploy_ccx=true) to include steps 9-12 in a full site.yml
+# run. Leave false so a plain "ansible-playbook site.yml" only touches FNCM.
+deploy_ccx: false
+
+# =============================================================================
 # ArgoCD / OpenShift GitOps  (step 8)
 # =============================================================================
 # Set configure_argocd: true (or pass -e configure_argocd=true) to run step 8.
