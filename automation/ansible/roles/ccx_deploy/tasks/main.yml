@@ -1,0 +1,205 @@
+---
+# Role: ccx_deploy
+# Applies secrets and the generated FNCMCluster CR for IBM Content Cortex,
+# injects the PostgreSQL JDBC driver into the operator-shared PVC, and waits
+# for the deployment to become Ready. Mirrors fncm_deploy.
+#
+# The generated CR filename and the CR's metadata.name are discovered at
+# runtime (via `find`/`yq`) rather than hardcoded, since prerequisites.py's
+# exact output naming for CCx hasn't been confirmed against a live run.
+
+# ── 12a: Discover the generated CR file and its metadata.name ────────────────
+
+- name: Find generated CCx CR file
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "find {{ ccx_generated_files_path }} -maxdepth 1 -iname '*cr*production*.yaml' -o -maxdepth 1 -iname 'ibm_content_cr*.yaml' | head -1"
+  register: ccx_cr_file
+  changed_when: false
+  failed_when: ccx_cr_file.stdout | trim | length == 0
+
+- name: Discover CR metadata.name
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    yq e '.metadata.name' {{ ccx_cr_file.stdout | trim }}
+  register: ccx_cr_name_result
+  changed_when: false
+
+- name: Set CCx CR name fact
+  ansible.builtin.set_fact:
+    ccx_cr_name: "{{ ccx_cr_name_result.stdout | trim }}"
+
+- name: Show discovered CR file and name
+  ansible.builtin.debug:
+    msg: "CR file: {{ ccx_cr_file.stdout | trim }} / CR name: {{ ccx_cr_name }}"
+
+# ── 12b: Apply generated secrets ──────────────────────────────────────────────
+
+- name: Apply all generated Kubernetes secrets
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "cd {{ ccx_generated_files_path }}/secrets &&
+    echo 'Secrets to apply:' && ls -1 *.yaml &&
+    oc apply -f . -n {{ ccx_namespace }}"
+  register: ccx_secrets_apply
+  changed_when: true
+
+# ── 12c: Apply the CR (server-side apply, matches fncm_deploy's ArgoCD fix) ──
+
+- name: Apply Content Cortex Custom Resource (server-side apply)
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    bash -c "oc apply
+    --server-side
+    --field-manager=ccx-ansible
+    --force-conflicts
+    -f {{ ccx_cr_file.stdout | trim }}
+    -n {{ ccx_namespace }}"
+  register: ccx_cr_apply
+  changed_when: true
+
+- name: Show CR apply output
+  ansible.builtin.debug:
+    var: ccx_cr_apply.stdout_lines
+
+# ── 12d: Populate operator-shared-pvc with PostgreSQL JDBC driver ────────────
+# Same root cause as the FNCM Navigator crash-loop: ECMClientDS needs the
+# PostgreSQL JDBC driver, which isn't bundled by default. The CR's own docs
+# (sc_drivers_url) support fetching it from a URL, but that requires pod
+# egress this cluster doesn't reliably have for arbitrary hosts -- so we use
+# the proven approach instead: download in the AWX EE, oc cp into the PVC.
+
+- name: Wait for operator-shared-pvc to be created and bound
+  ansible.builtin.shell: >
+    oc get pvc operator-shared-pvc -n {{ ccx_namespace }}
+    -o jsonpath='{.status.phase}' 2>/dev/null || echo "NotFound"
+  register: ccx_pvc_phase
+  retries: 30
+  delay: 10
+  until: ccx_pvc_phase.stdout == "Bound"
+  changed_when: false
+
+- name: Download PostgreSQL JDBC JAR into AWX EE temp directory
+  ansible.builtin.get_url:
+    url: "{{ jdbc_postgres_url }}"
+    dest: "/tmp/{{ jdbc_postgres_jar }}"
+    mode: "0644"
+    timeout: 120
+
+- name: Delete any leftover JDBC copy pod from a prior run
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Pod
+    name: ccx-jdbc-copy
+    namespace: "{{ ccx_namespace }}"
+  failed_when: false
+
+- name: Create sleep pod to mount operator-shared-pvc for oc cp
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Pod
+      metadata:
+        name: ccx-jdbc-copy
+        namespace: "{{ ccx_namespace }}"
+      spec:
+        restartPolicy: Never
+        containers:
+          - name: copy
+            image: "{{ ubi_image }}"
+            command: ["sh", "-c", "mkdir -p /opt/ansible/share/jdbc && sleep 3600"]
+            volumeMounts:
+              - name: operator-shared-folder
+                mountPath: /opt/ansible/share
+        volumes:
+          - name: operator-shared-folder
+            persistentVolumeClaim:
+              claimName: operator-shared-pvc
+
+- name: Wait for JDBC copy pod to be Running
+  ansible.builtin.shell: >
+    oc wait pod/ccx-jdbc-copy -n {{ ccx_namespace }}
+    --for=condition=Ready --timeout=180s
+  changed_when: false
+
+- name: Copy PostgreSQL JDBC JAR into operator-shared-pvc via oc cp
+  ansible.builtin.shell: >
+    oc cp /tmp/{{ jdbc_postgres_jar }}
+    {{ ccx_namespace }}/ccx-jdbc-copy:/opt/ansible/share/jdbc/{{ jdbc_postgres_jar }}
+  changed_when: true
+
+- name: Delete JDBC copy pod
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
+    kind: Pod
+    name: ccx-jdbc-copy
+    namespace: "{{ ccx_namespace }}"
+  failed_when: false
+
+# ── 12e: Wait for FNCMCluster (CCx) to reach Ready condition ─────────────────
+
+- name: Wait for Content Cortex FNCMCluster to reach Ready condition
+  ansible.builtin.shell: >
+    oc get FNCMCluster {{ ccx_cr_name }} -n {{ ccx_namespace }}
+    -o jsonpath='{.status.conditions[*].type}'
+  register: ccx_conditions
+  retries: 90
+  delay: 60
+  until: "'Ready' in ccx_conditions.stdout"
+  changed_when: false
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+
+- name: Show final component status
+  ansible.builtin.shell: >
+    oc get FNCMCluster {{ ccx_cr_name }} -n {{ ccx_namespace }}
+    -o jsonpath='{.status.components}'
+  register: ccx_status
+  changed_when: false
+
+- name: Discover CCx access-info ConfigMap by name pattern
+  ansible.builtin.shell: >
+    oc get cm -n {{ ccx_namespace }} -o name | grep -i access-info | head -1 | cut -d/ -f2
+  register: ccx_access_info_cm_name
+  changed_when: false
+  failed_when: false
+
+- name: Fetch CCx access info ConfigMap
+  kubernetes.core.k8s_info:
+    api_version: v1
+    kind: ConfigMap
+    name: "{{ ccx_access_info_cm_name.stdout | trim }}"
+    namespace: "{{ ccx_namespace }}"
+  register: ccx_access_info_cm
+  when: ccx_access_info_cm_name.stdout | trim | length > 0
+  changed_when: false
+  failed_when: false
+
+- name: Display CCx access endpoints
+  ansible.builtin.debug:
+    msg: "{{ item.key }}: {{ item.value }}"
+  loop: "{{ ccx_access_info_cm.resources[0].data | default({}) | dict2items | sort(attribute='key') }}"
+  loop_control:
+    label: "{{ item.key }}"
+  when:
+    - ccx_access_info_cm is defined
+    - ccx_access_info_cm.resources is defined
+    - ccx_access_info_cm.resources | length > 0
+
+- name: Warn if access info ConfigMap not found
+  ansible.builtin.debug:
+    msg: >-
+      WARNING: No access-info ConfigMap found matching '*access-info*' in
+      {{ ccx_namespace }}. The operator may still be initialising. Check:
+        oc get cm -n {{ ccx_namespace }}
+  when: ccx_access_info_cm_name.stdout | trim | length == 0
+
+- name: Display CCx deployment status
+  ansible.builtin.debug:
+    msg:
+      - "IBM Content Cortex deployment complete!"
+      - "CR: {{ ccx_cr_name }} (namespace: {{ ccx_namespace }})"
+      - "Components: {{ ccx_status.stdout }}"

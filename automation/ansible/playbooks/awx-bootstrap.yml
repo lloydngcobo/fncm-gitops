@@ -22,9 +22,11 @@
 #   Inventory    : FNCM Localhost (localhost, local connection)
 #   EE           : fncm-ee (custom EE with oc binary -- must be built first)
 #   Job Templates:
-#     - FNCM Full Install       (site.yml, all steps 1-8)
-#     - FNCM Teardown           (playbooks/teardown.yml)
-#     - FNCM Configure ArgoCD   (site.yml --tags argocd)
+#     - FNCM Full Install   (site.yml, all steps 1-8)
+#     - FNCM Teardown       (playbooks/teardown.yml, remove_fncm=true default)
+#     - FNCM Configure ArgoCD (site.yml --tags argocd)
+#     - CCx Full Install    (site.yml --tags openldap,postgresql,ccx)
+#     - CCx Teardown        (playbooks/teardown.yml, remove_fncm=false remove_ccx=true)
 #   Workflow     : FNCM Full Deploy (Install → ArgoCD, with approval node)
 #   Surveys      : Key variables on each template (passwords, namespace, etc.)
 # =============================================================================
@@ -300,7 +302,7 @@
               required: true
               default: "fncm"
             - question_name: "Also remove FNCM CRDs?"
-              question_description: "WARNING: Only remove if no other FNCM deployments exist on this cluster"
+              question_description: "WARNING: Only remove if no other FNCM/CCx deployments exist on this cluster"
               variable: remove_crds
               type: multiplechoice
               choices: "false\ntrue"
@@ -308,6 +310,117 @@
               default: "false"
         extra_vars:
           ocp_api_url: "{{ ocp_api_url }}"
+        state: present
+        controller_host: "{{ awx_url }}"
+        controller_username: "{{ awx_username }}"
+        controller_password: "{{ awx_password }}"
+        validate_certs: false
+
+    # --- CCx Full Install ---
+    - name: "AWX | Create job template: CCx Full Install"
+      awx.awx.job_template:
+        name: "CCx Full Install"
+        description: "Full IBM Content Cortex 26.0.0 deployment (steps 9-12), reusing the existing openldap/postgresql instances"
+        organization: "{{ awx_org_name }}"
+        project: "{{ awx_project_name }}"
+        playbook: "automation/ansible/site.yml"
+        job_tags: "openldap,postgresql,ccx"
+        inventory: "{{ awx_inventory_name }}"
+        execution_environment: "{{ awx_ee_name }}"
+        credentials:
+          - "{{ awx_ocp_cred_name }}"
+        ask_variables_on_launch: true
+        survey_enabled: true
+        survey_spec:
+          name: "CCx Full Install Survey"
+          description: ""
+          spec:
+            - question_name: "IBM Entitlement Key"
+              question_description: "From https://myibm.ibm.com/products-services/containerlibrary"
+              variable: ibm_entitlement_key
+              type: password
+              required: true
+              default: ""
+            - question_name: "Content Cortex Namespace"
+              variable: ccx_namespace
+              type: text
+              required: true
+              default: "ccx"
+            - question_name: "Storage Class"
+              question_description: "RWX-capable StorageClass name"
+              variable: storage_class_name
+              type: text
+              required: true
+              default: "nfs-homelab"
+            - question_name: "PostgreSQL Password (existing instance)"
+              variable: postgres_password
+              type: password
+              required: true
+              default: ""
+            - question_name: "LDAP Admin Password (existing instance)"
+              variable: ldap_admin_password
+              type: password
+              required: true
+              default: ""
+            - question_name: "Admin Password (shared with FNCM admin user)"
+              variable: fncm_admin_password
+              type: password
+              required: true
+              default: ""
+            - question_name: "Keystore Password"
+              variable: keystore_password
+              type: password
+              required: true
+              default: ""
+            - question_name: "IBM Content Cortex License"
+              variable: ccx_license
+              type: multiplechoice
+              choices: "CCx.Ess.AU\nCCx.Ess.EP\nCCx.EE\nCCx.AR\nCCx.PR\nCCx.ER"
+              required: true
+              default: "CCx.Ess.AU"
+        extra_vars:
+          ocp_api_url: "{{ ocp_api_url }}"
+          deploy_ccx: true
+        state: present
+        controller_host: "{{ awx_url }}"
+        controller_username: "{{ awx_username }}"
+        controller_password: "{{ awx_password }}"
+        validate_certs: false
+
+    # --- CCx Teardown ---
+    - name: "AWX | Create job template: CCx Teardown"
+      awx.awx.job_template:
+        name: "CCx Teardown"
+        description: "Remove IBM Content Cortex namespaces and resources from OpenShift, without touching FNCM"
+        organization: "{{ awx_org_name }}"
+        project: "{{ awx_project_name }}"
+        playbook: "automation/ansible/playbooks/teardown.yml"
+        inventory: "{{ awx_inventory_name }}"
+        execution_environment: "{{ awx_ee_name }}"
+        credentials:
+          - "{{ awx_ocp_cred_name }}"
+        ask_variables_on_launch: false
+        survey_enabled: true
+        survey_spec:
+          name: "CCx Teardown Survey"
+          description: ""
+          spec:
+            - question_name: "Content Cortex Namespace"
+              variable: ccx_namespace
+              type: text
+              required: true
+              default: "ccx"
+            - question_name: "Also remove shared CRDs?"
+              question_description: "WARNING: Only remove if no other FNCM/CCx deployments exist on this cluster"
+              variable: remove_crds
+              type: multiplechoice
+              choices: "false\ntrue"
+              required: true
+              default: "false"
+        extra_vars:
+          ocp_api_url: "{{ ocp_api_url }}"
+          remove_fncm: false
+          remove_ccx: true
         state: present
         controller_host: "{{ awx_url }}"
         controller_username: "{{ awx_username }}"
@@ -451,6 +564,8 @@
           - "    - FNCM Full Install"
           - "    - FNCM Teardown"
           - "    - FNCM Configure ArgoCD"
+          - "    - CCx Full Install"
+          - "    - CCx Teardown"
           - ""
           - "  Workflow:"
           - "    - FNCM Full Deploy (Install → Approval → ArgoCD)"

@@ -12,6 +12,10 @@
 #   ansible-playbook -i inventory.yml site.yml --tags openldap,postgresql
 #   ansible-playbook -i inventory.yml site.yml --skip-tags install_client
 #   ansible-playbook -i inventory.yml site.yml --tags argocd   # step 8 only
+#
+#   # IBM Content Cortex 26.0.0 (steps 9-12, reuses openldap/postgresql):
+#   ansible-playbook -i inventory.yml site.yml -e deploy_ccx=true \
+#     --tags openldap,postgresql,ccx
 # =============================================================================
 
 - name: IBM FNCM Automated Deployment
@@ -78,6 +82,22 @@
     - role: fncm_deploy
       tags: [fncm_deploy, step7]
 
+    - role: ccx_install_client
+      tags: [ccx_install_client, step9, ccx]
+      when: deploy_ccx | default(false) | bool
+
+    - role: ccx_operator
+      tags: [ccx_operator, step10, ccx]
+      when: deploy_ccx | default(false) | bool
+
+    - role: ccx_configure
+      tags: [ccx_configure, step11, ccx]
+      when: deploy_ccx | default(false) | bool
+
+    - role: ccx_deploy
+      tags: [ccx_deploy, step12, ccx]
+      when: deploy_ccx | default(false) | bool
+
     - role: argocd
       tags: [argocd, step8]
       when: configure_argocd | default(false) | bool
@@ -94,3 +114,11 @@
           - "  Enabled : {{ configure_argocd | default(false) }}"
           - "  Repo    : {{ argocd_gitops_repo_url | default('(not configured)') }}"
           - "  App     : {{ argocd_app_name | default('fncm-deploy') }} in {{ argocd_namespace | default('openshift-gitops') }}"
+
+    - name: Display CCx access information
+      ansible.builtin.debug:
+        msg:
+          - "IBM Content Cortex deployment complete!"
+          - "Check access URLs:"
+          - "  oc get cm -n {{ ccx_namespace }} | grep access-info"
+      when: deploy_ccx | default(false) | bool

@@ -1,37 +1,53 @@
 ---
 # =============================================================================
-# IBM FNCM Teardown Playbook
+# IBM FNCM / Content Cortex Teardown Playbook
 # =============================================================================
-# Removes all FNCM-related resources from the OpenShift cluster.
+# Removes FNCM and/or IBM Content Cortex (CCx) resources from the OpenShift
+# cluster. The two products share the openldap/postgresql namespaces, so
+# whichever one is torn down last is the one that actually removes those
+# shared namespaces -- the other run just skips them with a warning.
 #
 # Usage:
+#   # FNCM only (default) -- used by the "FNCM Teardown" AWX job template:
 #   ansible-playbook -i automation/ansible/inventory.yml \
 #                    automation/ansible/playbooks/teardown.yml
 #
+#   # CCx only -- used by the "CCx Teardown" AWX job template:
+#   ansible-playbook ... teardown.yml -e remove_fncm=false -e remove_ccx=true
+#
+#   # Both products in one run:
+#   ansible-playbook ... teardown.yml -e remove_ccx=true
+#
 # What is removed:
-#   - ArgoCD Application (fncm-deploy) from openshift-gitops namespace
-#   - fncm namespace (FNCMCluster CR, all operator-created resources)
-#   - fncm-openldap namespace
-#   - fncm-postgresql namespace
-#   - fncm-install namespace (install pod, PVC)
-#   - ClusterRoleBinding cluster-admin-fncm-install
+#   - (if remove_fncm=true, default) ArgoCD Application (fncm-deploy),
+#     fncm namespace (FNCMCluster CR + operator-created resources),
+#     fncm-install namespace, ClusterRoleBinding cluster-admin-fncm-install
+#   - (if remove_ccx=true) ccx namespace (FNCMCluster CR + operator-created
+#     resources), ccx-install namespace, ClusterRoleBinding
+#     cluster-admin-ccx-install
+#   - fncm-openldap / fncm-postgresql namespaces -- only removed once BOTH
+#     products are gone (or being removed in this same run); otherwise
+#     skipped with a warning so the still-installed product keeps working
 #
 # What is NOT removed (cluster-level infrastructure):
 #   - OpenShift GitOps operator
-#   - FNCM operator CRDs (intentional -- removal can break other FNCM deployments)
+#   - FNCM/CCx operator CRDs (intentional -- shared CRD group; removal can
+#     break other deployments using it)
 #   - Storage class / NFS provisioner
 #
-# To also remove FNCM CRDs (destructive, shared cluster risk):
+# To also remove the shared CRDs (destructive, shared cluster risk):
 #   ansible-playbook ... teardown.yml -e remove_crds=true
 # =============================================================================
 
-- name: IBM FNCM Teardown
+- name: IBM FNCM / Content Cortex Teardown
   hosts: localhost
   gather_facts: false
   vars_files:
     - "../group_vars/all.yml"
   vars:
     remove_crds: false    # set to true via -e remove_crds=true to also delete CRDs
+    remove_fncm: true      # set to false via -e remove_fncm=false to leave FNCM alone
+    remove_ccx: false      # set to true via -e remove_ccx=true to tear down Content Cortex
 
   pre_tasks:
     - name: Log in to OpenShift (if token provided via ocp_token variable)
@@ -68,12 +84,13 @@
     - name: Warn about destructive action
       ansible.builtin.debug:
         msg: >-
-          WARNING: This will delete the {{ fncm_namespace }}, {{ openldap_namespace }},
-          {{ postgresql_namespace }}, and {{ install_namespace }} namespaces and ALL
-          resources within them. Proceeding with teardown.
+          WARNING: remove_fncm={{ remove_fncm | bool }}, remove_ccx={{ remove_ccx | bool }}.
+          This will delete the corresponding namespaces and ALL resources
+          within them. Shared openldap/postgresql namespaces are only removed
+          once neither product needs them. Proceeding with teardown.
 
   tasks:
-    # ── ArgoCD Application ─────────────────────────────────────────────────────
+    # ── ArgoCD Application (FNCM only) ───────────────────────────────────────────
     - name: "Teardown | Strip ArgoCD Application finalizer"
       ansible.builtin.shell: >
         oc patch application {{ argocd_app_name }}
@@ -82,7 +99,7 @@
         -p '{"metadata":{"finalizers":[]}}'
       changed_when: false
       failed_when: false
-      register: _argocd_patch
+      when: remove_fncm | bool
 
     - name: "Teardown | Remove ArgoCD Application '{{ argocd_app_name }}'"
       kubernetes.core.k8s:
@@ -94,10 +111,7 @@
         wait: true
         wait_timeout: 60
       failed_when: false
-
-    - name: "Teardown | ArgoCD Application removed"
-      ansible.builtin.debug:
-        msg: "ArgoCD Application '{{ argocd_app_name }}' removed from '{{ argocd_namespace }}'."
+      when: remove_fncm | bool
 
     # ── FNCM namespace ─────────────────────────────────────────────────────────
     - name: "Teardown | Scale FNCM operator to 0 (unblock finalizers)"
@@ -107,6 +121,7 @@
         -n {{ fncm_namespace }}
       changed_when: false
       failed_when: false
+      when: remove_fncm | bool
 
     - name: "Teardown | Strip FNCMCluster finalizers"
       ansible.builtin.shell: >
@@ -116,6 +131,7 @@
         -p '[{"op":"replace","path":"/metadata/finalizers","value":[]}]'
       changed_when: false
       failed_when: false
+      when: remove_fncm | bool
 
     - name: "Teardown | Delete FNCMCluster CR"
       kubernetes.core.k8s:
@@ -127,6 +143,7 @@
         wait: true
         wait_timeout: 60
       failed_when: false
+      when: remove_fncm | bool
 
     - name: "Teardown | Delete fncm namespace"
       kubernetes.core.k8s:
@@ -138,34 +155,8 @@
         wait_timeout: 300
       failed_when: false
       register: _fncm_ns_delete
+      when: remove_fncm | bool
 
-    - name: "Teardown | fncm namespace status"
-      ansible.builtin.debug:
-        msg: "fncm namespace deletion: {{ 'complete' if _fncm_ns_delete.changed else 'already absent' }}"
-
-    # ── OpenLDAP namespace ─────────────────────────────────────────────────────
-    - name: "Teardown | Delete fncm-openldap namespace"
-      kubernetes.core.k8s:
-        state: absent
-        api_version: v1
-        kind: Namespace
-        name: "{{ openldap_namespace }}"
-        wait: true
-        wait_timeout: 120
-      failed_when: false
-
-    # ── PostgreSQL namespace ───────────────────────────────────────────────────
-    - name: "Teardown | Delete fncm-postgresql namespace"
-      kubernetes.core.k8s:
-        state: absent
-        api_version: v1
-        kind: Namespace
-        name: "{{ postgresql_namespace }}"
-        wait: true
-        wait_timeout: 120
-      failed_when: false
-
-    # ── Install namespace + cluster RBAC ──────────────────────────────────────
     - name: "Teardown | Delete fncm-install namespace"
       kubernetes.core.k8s:
         state: absent
@@ -175,6 +166,7 @@
         wait: true
         wait_timeout: 120
       failed_when: false
+      when: remove_fncm | bool
 
     - name: "Teardown | Delete ClusterRoleBinding cluster-admin-fncm-install"
       kubernetes.core.k8s:
@@ -182,9 +174,128 @@
         kind: ClusterRoleBinding
         name: cluster-admin-fncm-install
       failed_when: false
+      when: remove_fncm | bool
+
+    # ── IBM Content Cortex (CCx) resources ───────────────────────────────────────
+
+    - name: "Teardown | CCx | Discover FNCMCluster name in {{ ccx_namespace }}"
+      ansible.builtin.shell: >
+        oc get fncmclusters.fncm.ibm.com -n {{ ccx_namespace }}
+        -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true
+      register: _ccx_cr_name
+      changed_when: false
+      when: remove_ccx | bool
+
+    - name: "Teardown | CCx | Scale ibm-content-operator to 0 (unblock finalizers)"
+      ansible.builtin.shell: >
+        oc scale deployment ibm-content-operator
+        --replicas=0
+        -n {{ ccx_namespace }}
+      changed_when: false
+      failed_when: false
+      when: remove_ccx | bool
+
+    - name: "Teardown | CCx | Strip FNCMCluster finalizers"
+      ansible.builtin.shell: >
+        oc patch fncmclusters.fncm.ibm.com {{ _ccx_cr_name.stdout | trim }}
+        -n {{ ccx_namespace }}
+        --type=json
+        -p '[{"op":"replace","path":"/metadata/finalizers","value":[]}]'
+      changed_when: false
+      failed_when: false
+      when:
+        - remove_ccx | bool
+        - _ccx_cr_name.stdout | default('') | trim | length > 0
+
+    - name: "Teardown | CCx | Delete ccx namespace"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Namespace
+        name: "{{ ccx_namespace }}"
+        wait: true
+        wait_timeout: 300
+      failed_when: false
+      when: remove_ccx | bool
+
+    - name: "Teardown | CCx | Delete ccx-install namespace"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Namespace
+        name: "{{ ccx_install_namespace }}"
+        wait: true
+        wait_timeout: 120
+      failed_when: false
+      when: remove_ccx | bool
+
+    - name: "Teardown | CCx | Delete ClusterRoleBinding cluster-admin-ccx-install"
+      kubernetes.core.k8s:
+        state: absent
+        kind: ClusterRoleBinding
+        name: cluster-admin-ccx-install
+      failed_when: false
+      when: remove_ccx | bool
+
+    # ── OpenLDAP / PostgreSQL are shared between FNCM and CCx -- only remove ────
+    # them once NEITHER product still needs them (either already absent, or
+    # being removed in this same run).
+
+    - name: "Teardown | Check whether fncm namespace still exists"
+      ansible.builtin.shell: >
+        oc get project {{ fncm_namespace }} -o name 2>/dev/null || true
+      register: _fncm_ns_exists
+      changed_when: false
+
+    - name: "Teardown | Check whether ccx namespace still exists"
+      ansible.builtin.shell: >
+        oc get project {{ ccx_namespace }} -o name 2>/dev/null || true
+      register: _ccx_ns_exists
+      changed_when: false
+
+    - name: "Teardown | Set shared-services-still-needed fact"
+      ansible.builtin.set_fact:
+        _shared_still_needed: >-
+          {{
+            (_fncm_ns_exists.stdout | trim | length > 0 and not (remove_fncm | bool))
+            or
+            (_ccx_ns_exists.stdout | trim | length > 0 and not (remove_ccx | bool))
+          }}
+
+    - name: "Teardown | Warn and skip shared LDAP/DB removal (still needed)"
+      ansible.builtin.debug:
+        msg: >-
+          WARNING: {{ openldap_namespace }}/{{ postgresql_namespace }} are
+          shared between FNCM and Content Cortex, and at least one of them
+          is still installed (or wasn't requested for removal this run).
+          Skipping shared LDAP/PostgreSQL removal. Re-run with the other
+          product also set to be removed if you want them gone too.
+      when: _shared_still_needed | bool
+
+    - name: "Teardown | Delete fncm-openldap namespace"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Namespace
+        name: "{{ openldap_namespace }}"
+        wait: true
+        wait_timeout: 120
+      failed_when: false
+      when: not (_shared_still_needed | bool)
+
+    - name: "Teardown | Delete fncm-postgresql namespace"
+      kubernetes.core.k8s:
+        state: absent
+        api_version: v1
+        kind: Namespace
+        name: "{{ postgresql_namespace }}"
+        wait: true
+        wait_timeout: 120
+      failed_when: false
+      when: not (_shared_still_needed | bool)
 
     # ── Optional: CRD removal ─────────────────────────────────────────────────
-    - name: "Teardown | Remove FNCM CRDs (only if remove_crds=true)"
+    - name: "Teardown | Remove FNCM/CCx CRDs (only if remove_crds=true)"
       kubernetes.core.k8s:
         state: absent
         kind: CustomResourceDefinition
@@ -198,8 +309,8 @@
     # ── Summary ────────────────────────────────────────────────────────────────
     - name: "Teardown | Verify namespaces are gone"
       ansible.builtin.shell: >
-        oc get project {{ fncm_namespace }} {{ openldap_namespace }}
-        {{ postgresql_namespace }} {{ install_namespace }} 2>&1 || true
+        oc get project {{ fncm_namespace }} {{ ccx_namespace }} {{ openldap_namespace }}
+        {{ postgresql_namespace }} {{ install_namespace }} {{ ccx_install_namespace }} 2>&1 || true
       register: _ns_check
       changed_when: false
 
@@ -207,17 +318,13 @@
       ansible.builtin.debug:
         msg:
           - "================================================"
-          - "  FNCM Teardown Complete"
+          - "  Teardown Complete"
           - "================================================"
           - ""
-          - "  Removed:"
-          - "    - ArgoCD Application: {{ argocd_app_name }}"
-          - "    - Namespace: {{ fncm_namespace }}"
-          - "    - Namespace: {{ openldap_namespace }}"
-          - "    - Namespace: {{ postgresql_namespace }}"
-          - "    - Namespace: {{ install_namespace }}"
-          - "    - ClusterRoleBinding: cluster-admin-fncm-install"
-          - "    - CRDs: {{ 'removed' if remove_crds | bool else 'preserved (use -e remove_crds=true to remove)' }}"
+          - "  FNCM: {{ 'removed' if remove_fncm | bool else 'preserved' }}"
+          - "  IBM Content Cortex: {{ 'removed' if remove_ccx | bool else 'preserved' }}"
+          - "  Shared openldap/postgresql: {{ 'preserved (still needed)' if _shared_still_needed | bool else 'removed' }}"
+          - "  CRDs: {{ 'removed' if remove_crds | bool else 'preserved (use -e remove_crds=true to remove)' }}"
           - ""
           - "  Preserved (cluster infrastructure):"
           - "    - OpenShift GitOps operator"

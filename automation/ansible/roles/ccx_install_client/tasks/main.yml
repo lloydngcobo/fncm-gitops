@@ -1,0 +1,144 @@
+---
+# Role: ccx_install_client
+# Creates the ccx-install namespace, PVC, ClusterRoleBinding, and install pod
+# for IBM Content Cortex 26.0.0.  Mirrors install_client, but the CCx DevOps
+# script suite needs Python 3.12+ and Helm (neither required by old FNCM).
+
+- name: Create ccx-install Project
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      kind: Project
+      apiVersion: project.openshift.io/v1
+      metadata:
+        name: "{{ ccx_install_namespace }}"
+        labels:
+          app: ccx-install
+
+- name: Create ccx-install PVC
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      kind: PersistentVolumeClaim
+      apiVersion: v1
+      metadata:
+        name: ccx-install
+        namespace: "{{ ccx_install_namespace }}"
+        labels:
+          app: ccx-install
+      spec:
+        accessModes: [ReadWriteMany]
+        resources:
+          requests:
+            storage: 1Gi
+        storageClassName: "{{ storage_class_name }}"
+        volumeMode: Filesystem
+
+- name: Create ClusterRoleBinding for ccx-install SA
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      kind: ClusterRoleBinding
+      apiVersion: rbac.authorization.k8s.io/v1
+      metadata:
+        name: cluster-admin-ccx-install
+        labels:
+          app: ccx-install
+      subjects:
+        - kind: User
+          apiGroup: rbac.authorization.k8s.io
+          name: "system:serviceaccount:{{ ccx_install_namespace }}:default"
+      roleRef:
+        apiGroup: rbac.authorization.k8s.io
+        kind: ClusterRole
+        name: cluster-admin
+
+- name: Check if ccx-install pod already exists
+  kubernetes.core.k8s_info:
+    kind: Pod
+    name: ccx-install
+    namespace: "{{ ccx_install_namespace }}"
+  register: ccx_install_pod_info
+
+- name: Create ccx-install pod
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      kind: Pod
+      apiVersion: v1
+      metadata:
+        name: ccx-install
+        namespace: "{{ ccx_install_namespace }}"
+        labels:
+          app: ccx-install
+      spec:
+        containers:
+          - name: ccx-install
+            securityContext:
+              privileged: true
+            image: "{{ ccx_ubi_image }}"
+            command: ["/bin/bash"]
+            args:
+              - "-c"
+              - |
+                set -e
+                cd /usr
+                yum install podman ncurses jq git -y
+
+                # Python 3.12+ is required by the CCx scripts (typer/pydantic/etc).
+                dnf install -y python3.12 python3.12-pip
+                ln -fs /usr/bin/python3.12 /usr/bin/python3
+
+                curl -LO '{{ jdk_url }}'
+                tar -xzf ibm-semeru-open-jdk_x64_linux_21.0.4_7_openj9-0.46.1.tar.gz
+                ln -fs /usr/{{ jdk_dir }}/bin/java /usr/bin/java
+                ln -fs /usr/{{ jdk_dir }}/bin/keytool /usr/bin/keytool
+
+                curl -k https://mirror.openshift.com/pub/openshift-v4/clients/ocp/stable/openshift-client-linux.tar.gz --output oc.tar
+                tar -xvf oc.tar oc && chmod u+x oc && ln -fs /usr/oc /usr/bin/oc
+
+                curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
+                chmod u+x kubectl && ln -fs /usr/kubectl /usr/bin/kubectl
+
+                curl -LO https://github.com/mikefarah/yq/releases/download/v4.30.5/yq_linux_amd64.tar.gz
+                tar -xzvf yq_linux_amd64.tar.gz && ln -fs /usr/yq_linux_amd64 /usr/bin/yq
+
+                # deploy_operator.py drives Helm installs of the CCx operators.
+                curl -fsSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 -o get_helm.sh
+                chmod u+x get_helm.sh && ./get_helm.sh
+
+                git clone --branch {{ ccx_repo_branch }} {{ ccx_repo_url }} {{ ccx_container_samples_path }}
+                python3 -m pip install --upgrade pip
+                python3 -m pip install -r {{ ccx_container_samples_path }}/scripts/requirements.txt
+
+                mkdir -p /usr/ccx-install
+                touch /usr/ccx-install/.setup_complete
+            volumeMounts:
+              - name: ccx-install-pvc
+                mountPath: /usr/ccx-install
+        volumes:
+          - name: ccx-install-pvc
+            persistentVolumeClaim:
+              claimName: ccx-install
+  when: ccx_install_pod_info.resources | length == 0
+
+- name: Wait for ccx-install pod setup to complete
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install --
+    test -f /usr/ccx-install/.setup_complete
+  register: ccx_setup_check
+  retries: 60
+  delay: 15
+  until: ccx_setup_check.rc == 0
+  changed_when: false
+
+- name: Verify Python version in ccx-install pod (must be 3.12+)
+  ansible.builtin.shell: >
+    oc exec -n {{ ccx_install_namespace }} ccx-install -- python3 --version
+  register: ccx_python_version
+  changed_when: false
+
+- name: Show Python version
+  ansible.builtin.debug:
+    msg:
+      - "{{ ccx_python_version.stdout }}"
