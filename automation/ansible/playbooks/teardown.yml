@@ -175,6 +175,7 @@
     - name: "Teardown | Delete ClusterRoleBinding cluster-admin-fncm-install"
       kubernetes.core.k8s:
         state: absent
+        api_version: rbac.authorization.k8s.io/v1
         kind: ClusterRoleBinding
         name: cluster-admin-fncm-install
       failed_when: false
@@ -236,6 +237,7 @@
     - name: "Teardown | CCx | Delete ClusterRoleBinding cluster-admin-ccx-install"
       kubernetes.core.k8s:
         state: absent
+        api_version: rbac.authorization.k8s.io/v1
         kind: ClusterRoleBinding
         name: cluster-admin-ccx-install
       failed_when: false
