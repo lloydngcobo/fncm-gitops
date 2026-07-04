@@ -146,13 +146,23 @@ ccx_generated_files_path:   "/usr/install/ibm-content-cortex-containers/scripts/
 # Options: CCx.Ess.AU, CCx.Ess.EP, CCx.EE, CCx.AR, CCx.PR, CCx.ER, CP4BA.NonProd, CP4BA.Prod, CP4BA.User
 ccx_license: "CCx.Ess.AU"
 
-# --- Helm chart (downloaded in the AWX EE, oc cp'd into the install pod) ---
+# --- Helm charts (downloaded in the AWX EE, oc cp'd into the install pod) ---
 # AWX runs on Docker Desktop (reliable internet); the OpenShift install pod's
 # egress is unreliable for arbitrary hosts. Same reasoning as jdbc_postgres_url
 # above: fetch here, push in via oc cp, rather than having deploy_operator.py
 # pull it from GitHub Pages from inside the cluster.
-ccx_content_operator_chart_url: "https://ibm-ecm.github.io/ibm-content-cortex-containers/charts/ibm-content-operator-26.0.0.tgz"
-ccx_content_operator_chart_file: "ibm-content-operator-26.0.0.tgz"
+#
+# deploy_operator.py's "packaged" chart source validates ALL FOUR charts are
+# present regardless of which components you actually enable in the CR later
+# (License Service and Usage Metering are treated as mandatory companion
+# operators) -- so all four must be fetched even though only the Content
+# operator's CR gets instantiated in this deployment.
+ccx_helm_charts_base_url: "https://ibm-ecm.github.io/ibm-content-cortex-containers/charts"
+ccx_helm_chart_files:
+  - "ibm-content-operator-26.0.0.tgz"
+  - "ibm-ccx-ai-services-operator-26.0.0.tgz"
+  - "ibm-licensing-cluster-scoped-4.2.23.tgz"
+  - "ibm-usage-metering-1.0.6.tgz"
 
 # --- CCx Databases (created on the existing PostgreSQL instance above) ---
 ccxgcd_db_name:     "ccxgcd"
