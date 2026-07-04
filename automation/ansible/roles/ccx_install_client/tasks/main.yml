@@ -53,12 +53,18 @@
         kind: ClusterRole
         name: cluster-admin
 
-- name: Check if ccx-install pod already exists
-  kubernetes.core.k8s_info:
+# Pods are immutable like Jobs for our purposes here -- always delete before
+# create so a broken/partial prior attempt never gets skipped over.
+- name: Delete any existing ccx-install pod
+  kubernetes.core.k8s:
+    state: absent
+    api_version: v1
     kind: Pod
     name: ccx-install
     namespace: "{{ ccx_install_namespace }}"
-  register: ccx_install_pod_info
+    wait: true
+    wait_timeout: 60
+  failed_when: false
 
 - name: Create ccx-install pod
   kubernetes.core.k8s:
@@ -72,6 +78,12 @@
         labels:
           app: ccx-install
       spec:
+        # Bare Pod, restartPolicy defaults to Always -- the setup script below
+        # ends with `sleep infinity` so the container never exits and never
+        # gets restarted. Without that, Kubernetes restarts the container the
+        # moment the script finishes, wiping the ephemeral root filesystem
+        # (only /usr/ccx-install is on a volume) and re-running setup from
+        # scratch indefinitely (CrashLoopBackOff).
         containers:
           - name: ccx-install
             securityContext:
@@ -111,23 +123,26 @@
                 python3 -m pip install --upgrade pip
                 python3 -m pip install -r {{ ccx_container_samples_path }}/scripts/requirements.txt
 
-                mkdir -p /usr/ccx-install
-                touch /usr/ccx-install/.setup_complete
-            volumeMounts:
-              - name: ccx-install-pvc
-                mountPath: /usr/ccx-install
-        volumes:
-          - name: ccx-install-pvc
-            persistentVolumeClaim:
-              claimName: ccx-install
-  when: ccx_install_pod_info.resources | length == 0
+                touch /tmp/.setup_complete
+                sleep infinity
+  register: ccx_install_pod_create
+
+- name: Wait for ccx-install pod to be Running
+  ansible.builtin.shell: >
+    oc get pod ccx-install -n {{ ccx_install_namespace }}
+    -o jsonpath='{.status.phase}' 2>/dev/null || echo "NotFound"
+  register: ccx_pod_phase
+  retries: 30
+  delay: 10
+  until: ccx_pod_phase.stdout == "Running"
+  changed_when: false
 
 - name: Wait for ccx-install pod setup to complete
   ansible.builtin.shell: >
     oc exec -n {{ ccx_install_namespace }} ccx-install --
-    test -f /usr/ccx-install/.setup_complete
+    test -f /tmp/.setup_complete
   register: ccx_setup_check
-  retries: 60
+  retries: 80
   delay: 15
   until: ccx_setup_check.rc == 0
   changed_when: false
