@@ -1,18 +1,13 @@
 ---
 # Role: ccx_configure
-# Runs prerequisites.py gather (silent), patches generated JSON property
+# Runs prerequisites.py gather (silent), patches generated TOML property
 # files, runs generate, applies CCx databases to PostgreSQL.
-# Mirrors fncm_configure, adapted for CCx's JSON property files
-# (scripts/helper_scripts/property/*.json) instead of FNCM's TOML files.
-#
-# NOTE: The exact directory/file names that `prerequisites.py gather` writes
-# have not been confirmed against a live run yet (IBM's docs site 403'd our
-# fetch attempts). This role locates files by keyword match on filename
-# (gcd/os1/icn/ldap/storage/credentials) and only overwrites values that are
-# still the "<Required>" placeholder, so it is safe to re-run and safe if a
-# guessed filename pattern doesn't match anything (it just patches nothing
-# for that file, rather than failing) -- verify against real output on the
-# first live run and tighten the patterns in patch_ccx_properties.py.
+# Mirrors fncm_configure -- confirmed live that CCx's `gather` step still
+# writes TOML property files under scripts/propertyFile/<namespace>/ (same
+# convention as legacy FNCM), just reorganized into cleaner [GCD]/[OS]/[ICN]/
+# [LDAP] sections instead of one flat sequential file. This patches them with
+# a small TOML-aware Python script (using the `toml` package already in
+# scripts/requirements.txt) instead of position-sensitive sed.
 
 # ── Step 11a: Gather ──────────────────────────────────────────────────────────
 
@@ -70,101 +65,107 @@
   ansible.builtin.debug:
     var: ccx_gather_result.stdout_lines
 
-# ── Step 11b: Patch generated JSON property files ─────────────────────────────
+# ── Step 11b: Patch generated TOML property files ─────────────────────────────
 
-- name: Write JSON property patching script
+- name: Write TOML property patching script
   ansible.builtin.copy:
     dest: "/tmp/patch_ccx_properties.py"
     content: |
       #!/usr/bin/env python3
-      """Patch generated CCx property JSON files in place.
-
-      Only overwrites values still set to the "<Required>" placeholder, so
-      re-running this script (or running it against files it already patched)
-      is a no-op the second time.
-      """
-      import glob
-      import json
+      """Patch generated CCx property TOML files in place, by [section] and key."""
       import os
       import sys
 
+      import toml
+
       BASE = sys.argv[1] if len(sys.argv) > 1 else "{{ ccx_property_file_path }}"
 
-      # keyword-in-filename -> {JSON key: replacement value}
-      PATCH_RULES = {
-          "gcd": {
-              "DATABASE_SERVERNAME": "{{ postgres_host }}",
-              "DATABASE_PORT": "{{ postgres_port }}",
-              "DATABASE_NAME": "{{ ccxgcd_db_name }}",
-              "DATABASE_USERNAME": "{{ ccxgcd_db_user }}",
-              "DATABASE_PASSWORD": "{{ ccxgcd_db_password }}",
+      # filename -> {section (None for top-level) -> {key: value}}
+      FILES = {
+          "content_db_server.toml": {
+              "GCD": {
+                  "DATABASE_SERVERNAME": "{{ postgres_host }}",
+                  "DATABASE_PORT": "{{ postgres_port }}",
+                  "DATABASE_NAME": "{{ ccxgcd_db_name }}",
+                  "DATABASE_USERNAME": "{{ ccxgcd_db_user }}",
+                  "DATABASE_PASSWORD": "{{ ccxgcd_db_password }}",
+              },
+              "OS": {
+                  "DATABASE_SERVERNAME": "{{ postgres_host }}",
+                  "DATABASE_PORT": "{{ postgres_port }}",
+                  "DATABASE_NAME": "{{ ccxos1_db_name }}",
+                  "DATABASE_USERNAME": "{{ ccxos1_db_user }}",
+                  "DATABASE_PASSWORD": "{{ ccxos1_db_password }}",
+              },
+              "ICN": {
+                  "DATABASE_SERVERNAME": "{{ postgres_host }}",
+                  "DATABASE_PORT": "{{ postgres_port }}",
+                  "DATABASE_NAME": "{{ ccxicn_db_name }}",
+                  "DATABASE_USERNAME": "{{ ccxicn_db_user }}",
+                  "DATABASE_PASSWORD": "{{ ccxicn_db_password }}",
+                  "TABLESPACE_NAME": "{{ ccxicn_tablespace }}",
+                  "SCHEMA_NAME": "{{ ccxicn_schema }}",
+              },
           },
-          "os1": {
-              "DATABASE_SERVERNAME": "{{ postgres_host }}",
-              "DATABASE_PORT": "{{ postgres_port }}",
-              "DATABASE_NAME": "{{ ccxos1_db_name }}",
-              "DATABASE_USERNAME": "{{ ccxos1_db_user }}",
-              "DATABASE_PASSWORD": "{{ ccxos1_db_password }}",
+          "content_ldap_server.toml": {
+              "LDAP": {
+                  "LDAP_SERVER": "{{ ldap_host }}",
+                  "LDAP_PORT": "{{ ldap_port }}",
+                  "LDAP_BASE_DN": "{{ ldap_root }}",
+                  "LDAP_GROUP_BASE_DN": "ou=Groups,{{ ldap_root }}",
+                  "LDAP_BIND_DN": "{{ ldap_bind_dn }}",
+                  "LDAP_BIND_DN_PASSWORD": "{{ ldap_admin_password }}",
+                  "LDAP_USER_NAME_ATTRIBUTE": "*:cn",
+                  # Matches this cluster's OpenLDAP entries (inetOrgPerson,
+                  # no groupofurls) -- same fix already proven for FNCM
+                  # against the same shared OpenLDAP instance.
+                  "LC_USER_FILTER": "(&(uid=%v)(objectclass=inetOrgPerson))",
+                  "LC_GROUP_FILTER": "(&(cn=%v)(|(objectclass=groupofnames)(objectclass=groupofuniquenames)))",
+              },
           },
-          "icn": {
-              "DATABASE_SERVERNAME": "{{ postgres_host }}",
-              "DATABASE_PORT": "{{ postgres_port }}",
-              "DATABASE_NAME": "{{ ccxicn_db_name }}",
-              "DATABASE_USERNAME": "{{ ccxicn_db_user }}",
-              "DATABASE_PASSWORD": "{{ ccxicn_db_password }}",
+          "ccx-deployment.toml": {
+              None: {
+                  "SLOW_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+                  "MEDIUM_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+                  "FAST_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
+              },
           },
-          "storage": {
-              "SLOW_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
-              "MEDIUM_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
-              "FAST_FILE_STORAGE_CLASSNAME": "{{ storage_class_name }}",
-          },
-          "ldap": {
-              "LDAP_SERVER": "{{ ldap_host }}",
-              "LDAP_PORT": "{{ ldap_port }}",
-              "LDAP_BASE_DN": "{{ ldap_root }}",
-              "LDAP_GROUP_BASE_DN": "ou=Groups,{{ ldap_root }}",
-              "LDAP_BIND_DN": "{{ ldap_bind_dn }}",
-              "LDAP_BIND_DN_PASSWORD": "{{ ldap_admin_password }}",
-              "LDAP_USER_NAME_ATTRIBUTE": "*:cn",
-          },
-          "credentials": {
-              "KEYSTORE_PASSWORD": "{{ keystore_password }}",
-              "LTPA_PASSWORD": "{{ ltpa_password }}",
-              "FNCM_LOGIN_USER": "{{ fncm_admin_user }}",
-              "FNCM_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
-              "ICN_LOGIN_USER": "{{ fncm_admin_user }}",
-              "ICN_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
-              "GCD_ADMIN_USER_NAME": ["{{ fncm_admin_user }}"],
-              "GCD_ADMIN_GROUPS_NAME": ["{{ fncm_admin_group }}"],
-              "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_user }}", "{{ fncm_admin_group }}"],
+          "content_user_group.toml": {
+              None: {
+                  "KEYSTORE_PASSWORD": "{{ keystore_password }}",
+                  "LTPA_PASSWORD": "{{ ltpa_password }}",
+                  "FNCM_LOGIN_USER": "{{ fncm_admin_user }}",
+                  "FNCM_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
+                  "ICN_LOGIN_USER": "{{ fncm_admin_user }}",
+                  "ICN_LOGIN_PASSWORD": "{{ fncm_admin_password }}",
+                  "GCD_ADMIN_USER_NAME": ["{{ fncm_admin_user }}"],
+                  "GCD_ADMIN_GROUPS_NAME": ["{{ fncm_admin_group }}"],
+              },
+              "OS": {
+                  "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_user }}", "{{ fncm_admin_group }}"],
+              },
           },
       }
 
       changed_files = []
-      for path in glob.glob(os.path.join(BASE, "**", "*.json"), recursive=True):
-          fname = os.path.basename(path).lower()
-          rules = {}
-          for keyword, kv in PATCH_RULES.items():
-              if keyword in fname:
-                  rules.update(kv)
-          if not rules:
+      for fname, sections in FILES.items():
+          path = os.path.join(BASE, fname)
+          if not os.path.isfile(path):
+              print(f"SKIP (not found): {path}")
               continue
 
-          with open(path) as f:
-              data = json.load(f)
-
+          data = toml.load(path)
           file_changed = False
-          for key, value in rules.items():
-              entry = data.get(key)
-              if not isinstance(entry, dict) or "value" not in entry:
-                  continue
-              if entry["value"] in ("<Required>", "", None):
-                  entry["value"] = value
-                  file_changed = True
+          for section, kv in sections.items():
+              target = data if section is None else data.setdefault(section, {})
+              for key, value in kv.items():
+                  if target.get(key) != value:
+                      target[key] = value
+                      file_changed = True
 
           if file_changed:
               with open(path, "w") as f:
-                  json.dump(data, f, indent=2)
+                  toml.dump(data, f)
               changed_files.append(path)
 
       print(f"Patched {len(changed_files)} property file(s):")
@@ -224,16 +225,9 @@
     {{ postgresql_namespace }}/{{ ccx_pg_pod.stdout }}:/usr/dbscript-ccx
   changed_when: false
 
-- name: Patch ICN SQL - replace ICNDB with custom tablespace/schema names
-  ansible.builtin.shell: >
-    oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
-    sed -i
-    -e 's/tablespace ICNDB/tablespace {{ ccxicn_tablespace }}/g'
-    -e 's/SCHEMA IF NOT EXISTS ICNDB/SCHEMA IF NOT EXISTS {{ ccxicn_schema }}/g'
-    -e 's/search_path TO ICNDB/search_path TO {{ ccxicn_schema }}/g'
-    /usr/dbscript-ccx/createICN.sql"
-  changed_when: true
-  failed_when: false
+# No ICNDB sed-patch needed here (unlike legacy FNCM): confirmed live that
+# `prerequisites.py generate` already bakes TABLESPACE_NAME/SCHEMA_NAME from
+# content_db_server.toml directly into createICN.sql.
 
 - name: Create GCD tablespace directory and apply createGCD.sql (idempotent)
   ansible.builtin.shell: |
@@ -266,7 +260,7 @@
 - name: Create ICN tablespace directory and apply createICN.sql (idempotent)
   ansible.builtin.shell: |
     oc exec -n {{ postgresql_namespace }} {{ ccx_pg_pod.stdout }} -- bash -c "
-      mkdir -p /pgsqldata/{{ ccxicn_schema }} && chown postgres:postgres /pgsqldata/{{ ccxicn_schema }}
+      mkdir -p /pgsqldata/{{ ccxicn_db_name }} && chown postgres:postgres /pgsqldata/{{ ccxicn_db_name }}
       if psql postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }} \
            -tc \"SELECT 1 FROM pg_database WHERE datname='{{ ccxicn_db_name }}'\" 2>/dev/null | grep -q 1; then
         echo 'CCx ICN database already exists - skipping.'

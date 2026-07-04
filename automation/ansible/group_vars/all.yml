@@ -139,7 +139,12 @@ ccx_ubi_image: "ubi9/ubi:9.4"
 # not the tarball itself).
 ccx_helm_version: "v4.2.2"
 ccx_container_samples_path: "/usr/install/ibm-content-cortex-containers"
-ccx_property_file_path:     "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}/properties"
+# Confirmed live against a real `prerequisites.py gather` run: property
+# files land under scripts/propertyFile/<namespace>/ (same convention as
+# legacy FNCM), as TOML -- not scripts/generatedFiles/.../properties as JSON,
+# despite the JSON files under scripts/helper_scripts/property/*.json (those
+# are internal schema/template definitions, not the generated instance files).
+ccx_property_file_path:     "/usr/install/ibm-content-cortex-containers/scripts/propertyFile/{{ ccx_namespace }}"
 ccx_generated_files_path:   "/usr/install/ibm-content-cortex-containers/scripts/generatedFiles/{{ ccx_namespace }}"
 
 # --- License ---
