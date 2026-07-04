@@ -43,12 +43,13 @@
 # as the JDBC driver fetch in ccx_deploy -- so fetch the chart here and hand
 # it to deploy_operator.py as a pre-packaged local .tgz instead.
 
-- name: Download IBM Content Cortex operator Helm chart into AWX EE temp directory
+- name: Download IBM Content Cortex Helm charts into AWX EE temp directory
   ansible.builtin.get_url:
-    url: "{{ ccx_content_operator_chart_url }}"
-    dest: "/tmp/{{ ccx_content_operator_chart_file }}"
+    url: "{{ ccx_helm_charts_base_url }}/{{ item }}"
+    dest: "/tmp/{{ item }}"
     mode: "0644"
     timeout: 120
+  loop: "{{ ccx_helm_chart_files }}"
 
 - name: Ensure helm-charts directory exists in the ccx-install pod
   ansible.builtin.shell: >
@@ -56,11 +57,12 @@
     mkdir -p {{ ccx_container_samples_path }}/helm-charts
   changed_when: false
 
-- name: Copy Helm chart into the ccx-install pod
+- name: Copy Helm charts into the ccx-install pod
   ansible.builtin.shell: >
-    oc cp /tmp/{{ ccx_content_operator_chart_file }}
-    {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/helm-charts/{{ ccx_content_operator_chart_file }}
+    oc cp /tmp/{{ item }}
+    {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/helm-charts/{{ item }}
   changed_when: false
+  loop: "{{ ccx_helm_chart_files }}"
 
 - name: Run deploy_operator.py in silent mode (pre-packaged Helm chart)
   ansible.builtin.shell: >
