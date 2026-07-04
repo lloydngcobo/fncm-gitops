@@ -23,6 +23,13 @@
   gather_facts: false
 
   pre_tasks:
+    # tags: always -- login must run even when a job template (e.g. CCx Full
+    # Install) restricts execution with --tags, since untagged tasks are
+    # otherwise skipped by Ansible's tag filtering. Without this, kubernetes.core
+    # tasks still work (they auth via K8S_AUTH_* env vars directly), but any
+    # task that shells out to the oc CLI fails with "Missing ... config info"
+    # because oc login never ran to populate ~/.kube/config.
+
     # ── Path 1: explicit token variable (CLI / group_vars) ─────────────────────
     - name: Log in to OpenShift (ocp_token variable)
       ansible.builtin.shell: >
@@ -31,6 +38,7 @@
         --insecure-skip-tls-verify
       when: ocp_token | length > 0
       changed_when: false
+      tags: always
 
     # ── Path 2: AWX credential env vars (K8S_AUTH_HOST / K8S_AUTH_API_KEY) ────
     # When AWX injects an "OpenShift or Kubernetes API Bearer Token" credential
@@ -47,21 +55,25 @@
         - ocp_token | length == 0
         - lookup('env', 'K8S_AUTH_API_KEY') | length > 0
       changed_when: false
+      tags: always
 
     - name: Verify oc login
       ansible.builtin.shell: oc whoami
       register: oc_whoami
       changed_when: false
       failed_when: oc_whoami.rc != 0
+      tags: always
 
     - name: Display active user
       ansible.builtin.debug:
         msg: "Authenticated as: {{ oc_whoami.stdout }}"
+      tags: always
 
     - name: Warn if IBM_ENTITLEMENT_KEY is empty
       ansible.builtin.debug:
         msg: "WARNING: ibm_entitlement_key is not set. Operator image pull will fail."
       when: ibm_entitlement_key | length == 0
+      tags: always
 
   roles:
     - role: install_client
