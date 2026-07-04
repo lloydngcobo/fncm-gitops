@@ -203,6 +203,33 @@ ccx_cr_timeout: 5400   # 90 minutes for full CCx deployment
 deploy_ccx: false
 
 # =============================================================================
+# IBM Content Cortex AI Services (watsonx.ai SaaS)
+# =============================================================================
+# The AI Services operator is deployed as a mandatory companion in ccx_operator
+# (step 10), but the CCXAIServices CR is only applied when this is enabled --
+# it needs real watsonx.ai credentials, so it's a separate opt-in step from the
+# base Content install.
+#
+# The CLI's own gather/generate flow has NO silent-mode path for this at all
+# (confirmed by reading scripts/helper_scripts/gather/gather_prerequisites.py --
+# operator selection is interactive-only), so this CR/secret/configmap are
+# hand-built in the ccx_ai_services role instead, based directly on what
+# scripts/helper_scripts/generate/generate_ai_services.py produces.
+ccx_deploy_ai_services: false   # set true via -e or AWX survey to run this role
+
+ccx_ai_provider_id: "watsonx-prod"
+ccx_ai_watsonx_url: "https://us-south.ml.cloud.ibm.com"
+ccx_ai_watsonx_project_id: "7eeafb66-8473-478f-8c07-2b5a71c9653a"
+ccx_ai_watsonx_model: "openai/gpt-oss-120b"
+ccx_ai_watsonx_max_completion_tokens: 2048
+ccx_ai_watsonx_temperature: 0.7
+ccx_ai_watsonx_context_window_token_limit: 131072
+
+# REQUIRED at runtime -- set via -e or the AWX survey password field.
+# Never commit a real value here.
+ccx_ai_watsonx_api_key: ""
+
+# =============================================================================
 # ArgoCD / OpenShift GitOps  (step 8)
 # =============================================================================
 # Set configure_argocd: true (or pass -e configure_argocd=true) to run step 8.

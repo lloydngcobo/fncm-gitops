@@ -16,6 +16,10 @@
 #   # IBM Content Cortex 26.0.0 (steps 9-12, reuses openldap/postgresql):
 #   ansible-playbook -i inventory.yml site.yml -e deploy_ccx=true \
 #     --tags openldap,postgresql,ccx
+#
+#   # CCx AI Services (step 13, watsonx.ai) -- requires ccx already deployed:
+#   ansible-playbook -i inventory.yml site.yml -e ccx_deploy_ai_services=true \
+#     -e ccx_ai_watsonx_api_key=<key> --tags ccx_ai_services
 # =============================================================================
 
 - name: IBM FNCM Automated Deployment
@@ -120,6 +124,12 @@
     - role: ccx_deploy
       tags: [ccx_deploy, step12, ccx]
       when: deploy_ccx | default(false) | bool
+
+    # Own tag, not part of the "ccx" bucket -- a plain CCx Full Install run
+    # should never require a watsonx API key to succeed.
+    - role: ccx_ai_services
+      tags: [ccx_ai_services, step13]
+      when: ccx_deploy_ai_services | default(false) | bool
 
     - role: argocd
       tags: [argocd, step8]

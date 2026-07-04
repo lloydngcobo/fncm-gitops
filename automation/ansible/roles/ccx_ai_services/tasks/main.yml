@@ -1,0 +1,213 @@
+---
+# Role: ccx_ai_services
+# Configures IBM Content Cortex AI Services (watsonx.ai SaaS) by hand-building
+# the CCXAIServices CR and its two supporting resources directly in Ansible.
+#
+# Why not run prerequisites.py gather/generate like everything else: confirmed
+# by reading the actual tool source (scripts/helper_scripts/gather/
+# gather_prerequisites.py and silent_gather_prerequisites.py) that AI Services
+# provider selection is interactive-only -- there is no silent-mode path for
+# it at all. Confirmed live: re-running `prerequisites.py --silent gather`
+# against our already-deployed AI Services operator shows "AI Services" as
+# detected in the summary panel (a cluster-state display, unrelated to
+# property generation) but writes no aiservices_providers.toml or any
+# AI-related file. So this role replicates exactly what
+# scripts/helper_scripts/generate/generate_ai_services.py would have produced
+# for a single watsonx.ai SaaS provider, verified against its actual source.
+
+- name: Fail early if the watsonx.ai API key is not set
+  ansible.builtin.fail:
+    msg: >-
+      ccx_ai_watsonx_api_key is empty. Set it via -e ccx_ai_watsonx_api_key=...
+      or the AWX survey password field -- never commit a real value to
+      group_vars/all.yml.
+  when: ccx_ai_watsonx_api_key | length == 0
+
+- name: Build the providers_config.json structure
+  ansible.builtin.set_fact:
+    ccx_ai_llm_key: "{{ ccx_ai_provider_id }}-{{ ccx_ai_watsonx_model | regex_replace('/', '-') }}"
+
+- name: Build the providers_config dict (matches generate_providers_config_secret exactly)
+  ansible.builtin.set_fact:
+    ccx_ai_providers_config: >-
+      {{
+        {
+          "active_llm": ccx_ai_llm_key,
+          "llms": {
+            ccx_ai_llm_key: {
+              "provider": "watsonx",
+              "deployment_mode": "saas",
+              "url": ccx_ai_watsonx_url,
+              "space_id": ccx_ai_watsonx_project_id,
+              "api_key": ccx_ai_watsonx_api_key,
+              "model": ccx_ai_watsonx_model,
+              "max_completion_tokens": ccx_ai_watsonx_max_completion_tokens,
+              "temperature": ccx_ai_watsonx_temperature,
+              "context_window_token_limit": ccx_ai_watsonx_context_window_token_limit
+            }
+          }
+        }
+      }}
+  no_log: true
+
+# ── Providers config secret ───────────────────────────────────────────────────
+# NOTE: watsonx.ai SaaS entries only ever carry a "space_id" key in this
+# schema -- generate_ai_services.py's SaaS code path never reads a
+# "project_id" key at all. Using our actual watsonx.ai Project ID as the
+# space_id value here since watsonx.ai's own API treats space/project IDs as
+# largely interchangeable scoping parameters. Flagged in the plan for live
+# verification (check reasoning-service pod logs for an actual watsonx.ai
+# auth/scope rejection, which would mean this assumption is wrong).
+
+- name: Apply ibm-providers-config-secret
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: ibm-providers-config-secret
+        namespace: "{{ ccx_namespace }}"
+        labels:
+          app.kubernetes.io/name: ibm-ai-services
+          app.kubernetes.io/instance: ai-services
+          app.kubernetes.io/managed-by: ibm-ai-services
+      stringData:
+        providers_config.json: "{{ ccx_ai_providers_config | to_nice_json }}"
+  no_log: true
+
+# ── Integration configmap ─────────────────────────────────────────────────────
+# graphql_cert_secret uses content-root-ca since AI Services is deployed
+# alongside Content in this namespace (confirmed live that content-root-ca
+# already exists, created automatically by the Content operator).
+# jwt_*/oidc_* fields stay empty and reference secrets that don't exist
+# (ibm-idp-public-key-secret, ibm-idp-ssl-secret) because no IDP/OIDC is
+# configured (LDAP-only auth) -- this matches exactly what generate_configmap
+# would produce for this same configuration. Flagged for live verification
+# that the reasoning-service pod tolerates the missing optional secrets.
+
+- name: Apply ibm-ai-services-integration-config ConfigMap
+  kubernetes.core.k8s:
+    state: present
+    definition:
+      apiVersion: v1
+      kind: ConfigMap
+      metadata:
+        name: ibm-ai-services-integration-config
+        namespace: "{{ ccx_namespace }}"
+        labels:
+          ccx.ibm.com/backup-type: mandatory
+          app.kubernetes.io/name: ibm-ai-services
+          app.kubernetes.io/instance: ai-services
+          app.kubernetes.io/managed-by: ibm-ai-services
+      data:
+        graphql_url: "https://content-graphql-svc.{{ ccx_namespace }}.svc.cluster.local:9443/content-services-graphql/graphql"
+        graphql_cert_secret: "content-root-ca"
+        auth_mode: "dual"
+        object_stores: "os"
+        cors_allowed_origins: "https://navigator-ccx.apps.homelab.home.nl"
+        jwt_algorithm: "RS256"
+        jwt_audience: ""
+        jwt_issuer: ""
+        jwt_jws_url: ""
+        jwt_public_key_secret: "ibm-idp-public-key-secret"
+        jwt_required_scopes: "openid,profile,email"
+        oidc_auth_server: ""
+        oidc_config_url: ""
+        oidc_client_secret: ""
+        oidc_ssl_secret: "ibm-idp-ssl-secret"
+
+# ── CCXAIServices CR ──────────────────────────────────────────────────────────
+# Applied via server-side apply with a dedicated field-manager, matching
+# ccx_deploy's FNCMCluster CR pattern -- same ArgoCD CSA/SSA drift-safety
+# reasoning, applied here proactively even though CCx has no ArgoCD
+# integration yet, for consistency if that gets added later.
+
+- name: Write CCXAIServices CR to temp file
+  ansible.builtin.copy:
+    dest: "/tmp/ccx_ai_services_cr.yaml"
+    content: |
+      apiVersion: ccxaiservices.operator.ibm.com/v1
+      kind: CCXAIServices
+      metadata:
+        name: ai-services
+        labels:
+          app.kubernetes.io/instance: ibm-ccx-ai-services
+          app.kubernetes.io/managed-by: ibm-ccx-ai-services
+          app.kubernetes.io/name: ibm-ccx-ai-services
+          release: "26.0.0"
+      spec:
+        appVersion: "26.0.0"
+        license:
+          accept: "true"
+        shared_configuration:
+          sc_deployment_context: "FNCM"
+          sc_ccx_license_model: "{{ ccx_license }}"
+          image_pull_secrets:
+            - ibm-entitlement-key
+          sc_image_repository: cp.icr.io
+          root_ca_secret: ai-services-root-ca
+          sc_deployment_profile_size: "small"
+          sc_deployment_platform: "OCP"
+          trusted_certificate_list: []
+          storage_configuration:
+            sc_slow_file_storage_classname: "{{ storage_class_name }}"
+        reasoning_service_configuration:
+          reasoning_service_secret_name: ibm-providers-config-secret
+    mode: "0600"
+
+- name: Apply CCXAIServices Custom Resource (server-side apply)
+  ansible.builtin.shell: >
+    oc apply
+    --server-side
+    --field-manager=ccx-ansible
+    --force-conflicts
+    -f /tmp/ccx_ai_services_cr.yaml
+    -n {{ ccx_namespace }}
+  register: ccx_ai_cr_apply
+  changed_when: true
+
+- name: Show CR apply output
+  ansible.builtin.debug:
+    var: ccx_ai_cr_apply.stdout_lines
+
+# ── Wait for Ready ────────────────────────────────────────────────────────────
+# Status field names not yet confirmed live (this is the first apply of this
+# CR) -- generic conditions[*].type check, same pattern as the FNCMCluster
+# wait in ccx_deploy. Adjust once the actual status shape is observed.
+
+- name: Wait for CCXAIServices to reach Ready condition
+  ansible.builtin.shell: >
+    oc get CCXAIServices ai-services -n {{ ccx_namespace }}
+    -o jsonpath='{.status.conditions[*].type}'
+  register: ccx_ai_conditions
+  retries: 60
+  delay: 30
+  until: "'Ready' in ccx_ai_conditions.stdout"
+  changed_when: false
+
+# ── Summary ───────────────────────────────────────────────────────────────────
+
+- name: Show AI Services pod status
+  ansible.builtin.shell: >
+    oc get pods -n {{ ccx_namespace }}
+    -l app.kubernetes.io/managed-by=ibm-ccx-ai-services
+  register: ccx_ai_pods
+  changed_when: false
+  failed_when: false
+
+- name: Check for AI Services routes
+  ansible.builtin.shell: >
+    oc get route -n {{ ccx_namespace }} -o name | grep -i "reasoning\|mcp\|ai-services" || true
+  register: ccx_ai_routes
+  changed_when: false
+  failed_when: false
+
+- name: Display AI Services deployment status
+  ansible.builtin.debug:
+    msg:
+      - "IBM Content Cortex AI Services deployment complete!"
+      - "Provider: {{ ccx_ai_provider_id }} (watsonx.ai SaaS, model {{ ccx_ai_watsonx_model }})"
+      - "Pods:"
+      - "{{ ccx_ai_pods.stdout_lines }}"
+      - "Routes: {{ ccx_ai_routes.stdout_lines | default(['(none found)']) }}"
