@@ -90,6 +90,31 @@
       when: ibm_entitlement_key | length == 0
       tags: always
 
+    - name: Check prerequisites for a clean Content Cortex Enterprise Records install
+      when:
+        - deploy_ccx | bool
+        - ccx_deploy_ier | bool
+      tags: [ccx, ccx_configure, ccx_deploy, step11, step12]
+      block:
+        - name: Find existing Content Cortex custom resources
+          kubernetes.core.k8s_info:
+            api_version: fncm.ibm.com/v1
+            kind: FNCMCluster
+            namespace: "{{ ccx_namespace }}"
+          register: ccx_ier_existing_clusters
+
+        - name: Require a clean install or a retry of an Enterprise Records deployment
+          ansible.builtin.assert:
+            that:
+              - item.spec.content_optional_components.ier | default(false) | bool
+            fail_msg: >-
+              The namespace already contains a Content Cortex deployment without
+              Enterprise Records. Use IBM's post-deployment object-store procedure
+              for an in-place addition, or use a clean install to create the new stores.
+          loop: "{{ ccx_ier_existing_clusters.resources }}"
+          loop_control:
+            label: "{{ item.metadata.name }}"
+
   roles:
     - role: install_client
       tags: [install_client, step1]

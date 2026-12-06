@@ -1,4 +1,22 @@
 ---
+- name: Validate Enterprise Records install inputs
+  ansible.builtin.assert:
+    that:
+      - ccx_deploy_cpe | bool
+      - ccx_deploy_ban | bool
+      - ccxos2_db_password | default('') | string | length > 0
+      - ccxos3_db_password | default('') | string | length > 0
+      - ccxos2_db_name is match('^[a-z][a-z0-9_]{0,62}$')
+      - ccxos3_db_name is match('^[a-z][a-z0-9_]{0,62}$')
+      - ccxos2_db_user is match('^[a-z][a-z0-9_]{0,62}$')
+      - ccxos3_db_user is match('^[a-z][a-z0-9_]{0,62}$')
+      - ([ccxgcd_db_name, ccxos1_db_name, ccxicn_db_name, ccxos2_db_name, ccxos3_db_name] | unique | length) == 5
+      - ([ccxos2_db_user, ccxos3_db_user, ccxgcd_db_user, ccxos1_db_user, ccxicn_db_user] | unique | length) == 5
+    fail_msg: >-
+      Enterprise Records requires CPE, Navigator and PostgreSQL passwords for
+      both the record-enabled and file-plan object stores. Use distinct
+      lowercase PostgreSQL database and role identifiers.
+  when: ccx_deploy_ier | bool
 # Role: ccx_configure
 # Runs prerequisites.py gather (silent), patches generated TOML property
 # files, runs generate, applies CCx databases to PostgreSQL.
@@ -35,7 +53,7 @@
       CCXMO = false
       DATABASE_TYPE = 4
       DATABASE_SSL_ENABLE = false
-      DATABASE_OBJECT_STORE_COUNT = 1
+      DATABASE_OBJECT_STORE_COUNT = {{ 3 if ccx_deploy_ier | bool else 1 }}
       SENDMAIL_SUPPORT = false
       ICC_SUPPORT = false
       TM_CUSTOM_GROUP_SUPPORT = false
@@ -97,6 +115,22 @@
                   "DATABASE_USERNAME": "{{ ccxos1_db_user }}",
                   "DATABASE_PASSWORD": "{{ ccxos1_db_password }}",
               },
+            {% if ccx_deploy_ier | bool %}
+              "OS2": {
+                  "DATABASE_SERVERNAME": "{{ postgres_host }}",
+                  "DATABASE_PORT": "{{ postgres_port }}",
+                  "DATABASE_NAME": "{{ ccxos2_db_name }}",
+                  "DATABASE_USERNAME": "{{ ccxos2_db_user }}",
+                  "DATABASE_PASSWORD": {{ ccxos2_db_password | to_json }},
+              },
+              "OS3": {
+                  "DATABASE_SERVERNAME": "{{ postgres_host }}",
+                  "DATABASE_PORT": "{{ postgres_port }}",
+                  "DATABASE_NAME": "{{ ccxos3_db_name }}",
+                  "DATABASE_USERNAME": "{{ ccxos3_db_user }}",
+                  "DATABASE_PASSWORD": {{ ccxos3_db_password | to_json }},
+              },
+            {% endif %}
               "ICN": {
                   "DATABASE_SERVERNAME": "{{ postgres_host }}",
                   "DATABASE_PORT": "{{ postgres_port }}",
@@ -143,7 +177,20 @@
               },
               "OS": {
                   "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_user }}", "{{ fncm_admin_group }}"],
+                {% if ccx_deploy_ier | bool %}
+                  "CPE_OBJ_STORE_OS_PE_WORKFLOW_ENABLE": False,
+                {% endif %}
               },
+            {% if ccx_deploy_ier | bool %}
+              "OS2": {
+                  "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_group }}", "{{ fncm_admin_user }}"],
+                  "CPE_OBJ_STORE_OS_PE_WORKFLOW_ENABLE": False,
+              },
+              "OS3": {
+                  "CPE_OBJ_STORE_OS_ADMIN_USER_GROUPS": ["{{ fncm_admin_group }}", "{{ fncm_admin_user }}"],
+                  "CPE_OBJ_STORE_OS_PE_WORKFLOW_ENABLE": True,
+              },
+            {% endif %}
           },
       }
 
@@ -171,7 +218,8 @@
       print(f"Patched {len(changed_files)} property file(s):")
       for p in changed_files:
           print(f"  - {p}")
-    mode: "0755"
+    mode: "0700"
+  no_log: true
 
 - name: Copy patch script to ccx-install pod
   ansible.builtin.shell: >
@@ -270,3 +318,42 @@
         echo 'CCx ICN database created.'
       fi"
   changed_when: true
+
+- name: Create the Enterprise Records object-store databases
+  ansible.builtin.command:
+    argv:
+      - oc
+      - exec
+      - -n
+      - "{{ postgresql_namespace }}"
+      - "{{ ccx_pg_pod.stdout | trim }}"
+      - --
+      - bash
+      - -ec
+      - |
+        database=$1
+        sql_file=$2
+        admin_dsn=$3
+        test -s "$sql_file"
+        exists=$(psql "$admin_dsn" -XAt -v ON_ERROR_STOP=1 -c +          "SELECT 1 FROM pg_database WHERE datname='$database'")
+        if [ "$exists" = 1 ]; then
+          echo 'already exists'
+          exit 0
+        fi
+        mkdir -p "/pgsqldata/$database"/{data,index}
+        chown postgres:postgres "/pgsqldata/$database"/{data,index}
+        psql "$admin_dsn" -X -v ON_ERROR_STOP=1 -f "$sql_file"
+        echo 'created'
+      - bash
+      - "{{ item.database }}"
+      - "/usr/dbscript-ccx/create{{ item.label }}.sql"
+      - "postgresql://{{ postgres_user }}@localhost:5432/{{ postgres_db }}"
+  loop:
+    - { label: os2, database: "{{ ccxos2_db_name }}" }
+    - { label: os3, database: "{{ ccxos3_db_name }}" }
+  loop_control:
+    label: "{{ item.label }}"
+  register: ccx_ier_db_result
+  changed_when: "'created' in ccx_ier_db_result.stdout_lines"
+  no_log: true
+  when: ccx_deploy_ier | bool

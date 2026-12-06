@@ -125,7 +125,7 @@ ccx_namespace:          "ccx"
 
 # --- Repository / paths inside the ccx install pod ---
 ccx_repo_url:                "https://github.com/ibm-ecm/ibm-content-cortex-containers.git"
-ccx_repo_branch:             "26.0.0"
+ccx_repo_branch:             "v26.0.5"
 
 # CCx's DevOps scripts require Python 3.12+. ubi9/ubi:9.3 (used for the FNCM
 # install pod above) only ships Python 3.9. Use a newer UBI9 point release so
@@ -164,10 +164,13 @@ ccx_license: "CCx.Ess.AU"
 # operator's CR gets instantiated in this deployment.
 ccx_helm_charts_base_url: "https://ibm-ecm.github.io/ibm-content-cortex-containers/charts"
 ccx_helm_chart_files:
-  - "ibm-content-operator-26.0.0.tgz"
-  - "ibm-ccx-ai-services-operator-26.0.0.tgz"
-  - "ibm-licensing-cluster-scoped-4.2.23.tgz"
-  - "ibm-usage-metering-1.0.6.tgz"
+  - "ibm-content-operator-26.0.5.tgz"
+  - "ibm-ccx-ai-services-operator-26.0.5.tgz"
+  - "ibm-licensing-cluster-scoped-4.2.27.tgz"
+  - "ibm-usage-metering-1.0.10.tgz"
+
+ccx_jdbc_postgres_jar: "postgresql-42.7.14.jar"
+ccx_jdbc_postgres_url: "https://repo1.maven.org/maven2/org/postgresql/postgresql/42.7.14/{{ ccx_jdbc_postgres_jar }}"
 
 # --- CCx Databases (created on the existing PostgreSQL instance above) ---
 ccxgcd_db_name:     "ccxgcd"
@@ -177,6 +180,12 @@ ccxgcd_db_password: "Password"
 ccxos1_db_name:     "ccxos1"
 ccxos1_db_user:     "ccxos1"
 ccxos1_db_password: "Password"
+
+# Separate Enterprise Records repositories alongside the normal content store.
+ccxos2_db_name: "ccxos2"
+ccxos2_db_user: "ccxos2"
+ccxos3_db_name: "ccxos3"
+ccxos3_db_user: "ccxos3"
 
 ccxicn_db_name:     "ccxicn"
 ccxicn_db_user:     "ccxicn"

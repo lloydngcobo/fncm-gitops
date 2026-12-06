@@ -379,6 +379,25 @@
               choices: "CCx.Ess.AU\nCCx.Ess.EP\nCCx.EE\nCCx.AR\nCCx.PR\nCCx.ER"
               required: true
               default: "CCx.Ess.AU"
+            - question_name: "Deploy IBM Enterprise Records"
+              question_description: "Enable only if entitled to IBM Enterprise Records. Review the IBM Enterprise Records license at https://ibm.biz/ier_license_521."
+              variable: ccx_deploy_ier
+              type: multiplechoice
+              choices: "false\ntrue"
+              required: true
+              default: "false"
+            - question_name: "Records Object Store Database Password"
+              question_description: "Required when deploying IBM Enterprise Records. Used for the ccxos2 PostgreSQL role."
+              variable: ccxos2_db_password
+              type: password
+              required: false
+              default: ""
+            - question_name: "File Plan Object Store Database Password"
+              question_description: "Required when deploying IBM Enterprise Records. Used for the ccxos3 PostgreSQL role."
+              variable: ccxos3_db_password
+              type: password
+              required: false
+              default: ""
         extra_vars:
           ocp_api_url: "{{ ocp_api_url }}"
           deploy_ccx: true

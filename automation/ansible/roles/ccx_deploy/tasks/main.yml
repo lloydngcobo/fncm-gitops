@@ -81,8 +81,8 @@
 
 - name: Download PostgreSQL JDBC JAR into AWX EE temp directory
   ansible.builtin.get_url:
-    url: "{{ jdbc_postgres_url }}"
-    dest: "/tmp/{{ jdbc_postgres_jar }}"
+    url: "{{ ccx_jdbc_postgres_url }}"
+    dest: "/tmp/{{ ccx_jdbc_postgres_jar }}"
     mode: "0644"
     timeout: 120
 
@@ -126,8 +126,8 @@
 
 - name: Copy PostgreSQL JDBC JAR into operator-shared-pvc via oc cp
   ansible.builtin.shell: >
-    oc cp /tmp/{{ jdbc_postgres_jar }}
-    {{ ccx_namespace }}/ccx-jdbc-copy:/opt/ansible/share/jdbc/{{ jdbc_postgres_jar }}
+    oc cp /tmp/{{ ccx_jdbc_postgres_jar }}
+    {{ ccx_namespace }}/ccx-jdbc-copy:/opt/ansible/share/jdbc/{{ ccx_jdbc_postgres_jar }}
   changed_when: true
 
 - name: Delete JDBC copy pod
@@ -142,14 +142,32 @@
 # ── 12e: Wait for FNCMCluster (CCx) to reach Ready condition ─────────────────
 
 - name: Wait for Content Cortex FNCMCluster to reach Ready condition
-  ansible.builtin.shell: >
-    oc get FNCMCluster {{ ccx_cr_name }} -n {{ ccx_namespace }}
-    -o jsonpath='{.status.conditions[*].type}'
-  register: ccx_conditions
-  retries: 90
-  delay: 60
-  until: "'Ready' in ccx_conditions.stdout"
+  ansible.builtin.command: >
+    oc wait fncmcluster/{{ ccx_cr_name }} -n {{ ccx_namespace }}
+    --for=condition=Ready=True --timeout={{ ccx_cr_timeout }}s
   changed_when: false
+
+- name: Check that CPE initialized all three object stores for Enterprise Records
+  ansible.builtin.command: >
+    oc get configmap {{ ccx_cr_name }}-initialization-config -n {{ ccx_namespace }}
+    -o jsonpath='{.data.cpe_initialized},{.data.cpe_os_number}'
+  register: ccx_ier_initialization
+  retries: 30
+  delay: 30
+  until: ccx_ier_initialization.rc == 0 and (ccx_ier_initialization.stdout | trim | lower) == 'true,3'
+  changed_when: false
+  when: ccx_deploy_ier | bool
+
+- name: Wait for the Enterprise Records deployment rollout
+  ansible.builtin.command: >
+    oc rollout status deployment/{{ ccx_cr_name }}-ier-deploy -n {{ ccx_namespace }}
+    --timeout=30s
+  register: ccx_ier_rollout
+  retries: 30
+  delay: 15
+  until: ccx_ier_rollout.rc == 0
+  changed_when: false
+  when: ccx_deploy_ier | bool
 
 # ── Summary ───────────────────────────────────────────────────────────────────
 
