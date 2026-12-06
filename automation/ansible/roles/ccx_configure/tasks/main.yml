@@ -335,7 +335,7 @@
         sql_file=$2
         admin_dsn=$3
         test -s "$sql_file"
-        exists=$(psql "$admin_dsn" -XAt -v ON_ERROR_STOP=1 -c +          "SELECT 1 FROM pg_database WHERE datname='$database'")
+        exists=$(psql "$admin_dsn" -XAt -v ON_ERROR_STOP=1 -c "SELECT 1 FROM pg_database WHERE datname='$database'")
         if [ "$exists" = 1 ]; then
           echo 'already exists'
           exit 0
@@ -354,6 +354,25 @@
   loop_control:
     label: "{{ item.label }}"
   register: ccx_ier_db_result
-  changed_when: "'created' in ccx_ier_db_result.stdout_lines"
+  changed_when: "'created' in (ccx_ier_db_result.stdout_lines | default([]))"
+  failed_when: false
   no_log: true
+  when: ccx_deploy_ier | bool
+
+- name: Collect failed Enterprise Records database labels
+  ansible.builtin.set_fact:
+    ccx_ier_failed_databases: >-
+      {{ (ccx_ier_db_result.results | rejectattr('rc', 'defined') | map(attribute='item.label') | list)
+         + (ccx_ier_db_result.results | selectattr('rc', 'defined')
+            | rejectattr('rc', 'equalto', 0) | map(attribute='item.label') | list) }}
+  no_log: true
+  when: ccx_deploy_ier | bool
+
+- name: Stop if an Enterprise Records database could not be created
+  ansible.builtin.assert:
+    that: ccx_ier_failed_databases | length == 0
+    fail_msg: >-
+      Database preparation failed for {{ ccx_ier_failed_databases | join(', ') }}.
+      Check the PostgreSQL server logs for the SQL error. AWX masks the SQL
+      output because the generated scripts contain credentials.
   when: ccx_deploy_ier | bool

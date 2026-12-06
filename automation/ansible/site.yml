@@ -94,6 +94,25 @@
       when: deploy_ccx | bool
       tags: [ccx, ccx_configure, ccx_deploy, step11, step12]
       block:
+        - name: Validate the Content Cortex namespace
+          ansible.builtin.assert:
+            that:
+              - ccx_namespace is match('^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$')
+            fail_msg: >-
+              Enter only a valid OpenShift namespace, such as ccx.
+              Use the separate survey fields for passwords.
+
+        - name: Require Enterprise Records to be selected when its database inputs are supplied
+          ansible.builtin.assert:
+            that:
+              - >-
+                (ccx_deploy_ier | bool) or
+                not ((ccxos2_db_password | default('', true) | length > 0) or
+                     (ccxos3_db_password | default('', true) | length > 0))
+            fail_msg: >-
+              Select Deploy IBM Enterprise Records to use its object-store
+              database passwords, or leave both password fields blank.
+
         - name: Find existing Content Cortex custom resources
           kubernetes.core.k8s_info:
             api_version: fncm.ibm.com/v1
