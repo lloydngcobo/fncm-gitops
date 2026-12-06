@@ -69,6 +69,10 @@
   ansible.builtin.shell: >
     oc cp /tmp/silent_install_prerequisites.toml
     {{ ccx_install_namespace }}/ccx-install:{{ ccx_container_samples_path }}/scripts/silent_config/silent_install_prerequisites.toml
+  register: ccx_prereqs_copy
+  until: ccx_prereqs_copy.rc == 0
+  retries: 4
+  delay: 10
   changed_when: false
 
 - name: Run prerequisites.py gather (silent mode)
@@ -225,6 +229,10 @@
   ansible.builtin.shell: >
     oc cp /tmp/patch_ccx_properties.py
     {{ ccx_install_namespace }}/ccx-install:/tmp/patch_ccx_properties.py
+  register: ccx_property_patch_copy
+  until: ccx_property_patch_copy.rc == 0
+  retries: 4
+  delay: 10
   changed_when: false
 
 - name: Execute property file patching
